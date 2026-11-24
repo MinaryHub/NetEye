@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 CACHE = DIST / "cache"
 PKG = ROOT / "packaging"
+# Go module path declared in BangDB's go.mod at v0.7.73 (repo moved to github.com/MinaryHub/BangDB).
 BANGDB = "github.com/knoxxr/bangdb"
 BANGDB_VERSION = "v0.7.73"
 

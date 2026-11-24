@@ -56,7 +56,7 @@ NetEye는 Nozomi Guardian, Claroty CTD와 같은 계열의 **수동형(passive) 
 
 센서는 Rust로 작성된 단일 실행 파일이며 코어 하나로 초당 약 230만 패킷을 처리합니다([성능](#성능) 참고).
 패킷 내용(payload)은 저장하지 않습니다. 자산, 통신, 경고, 베이스라인, 계정, 감사 로그는
-[BangDB](https://github.com/knoxxr/BangDB)(`data/neteye.bdb`)에 저장합니다([데이터베이스](#데이터베이스-bangdb) 참고).
+[BangDB](https://github.com/MinaryHub/BangDB)(`data/neteye.bdb`)에 저장합니다([데이터베이스](#데이터베이스-bangdb) 참고).
 
 ## 지원 프로토콜
 
@@ -309,7 +309,7 @@ python tools/threatintel_build.py   # data/blocklist.txt (abuse.ch Feodo Tracker
 
 ## 데이터베이스 (BangDB)
 
-NetEye는 모든 데이터를 Go로 작성된 임베디드 SQL 데이터베이스 [BangDB](https://github.com/knoxxr/BangDB)
+NetEye는 모든 데이터를 Go로 작성된 임베디드 SQL 데이터베이스 [BangDB](https://github.com/MinaryHub/BangDB)
 (WAL, 크래시 복구, 스냅샷 읽기)에 저장합니다. 센서는 Rust라 cgo 툴체인 없이는 Go 코드를 링크할 수 없으므로,
 BangDB가 다른 언어용으로 제공하는 HTTP/JSON API를 사용합니다.
 

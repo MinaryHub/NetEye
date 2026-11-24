@@ -1,4 +1,4 @@
-//! Persistence on BangDB (github.com/knoxxr/bangdb) through its HTTP/JSON API.
+//! Persistence on BangDB (github.com/MinaryHub/BangDB) through its HTTP/JSON API.
 //!
 //! BangDB is an embedded SQL database written in Go. The Rust sensor cannot link Go code without a
 //! cgo toolchain, so it talks to BangDB's documented cross-language interface instead:

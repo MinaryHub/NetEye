@@ -1,6 +1,6 @@
 NetEye bundles or uses the following third-party components and data.
 
-BangDB (database engine)            https://github.com/knoxxr/bangdb
+BangDB (database engine)            https://github.com/MinaryHub/BangDB
 WinSW (Windows service wrapper)     https://github.com/winsw/winsw            MIT License
 IP-to-ASN database (iptoasn.com)    https://iptoasn.com/                      Public Domain (PDDL v1.0)
 CISA ICS advisories / KEV catalog   https://www.cisa.gov/                     U.S. Government work (public domain)

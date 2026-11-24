@@ -1,6 +1,6 @@
 """Build the pinned BangDB server next to the NetEye sensor binary.
 
-NetEye stores its data in BangDB (github.com/knoxxr/bangdb) and starts the `bangdb` executable it
+NetEye stores its data in BangDB (github.com/MinaryHub/BangDB) and starts the `bangdb` executable it
 finds next to `neteye`. This installs the pinned release with the same version stamping as BangDB's
 own scripts/build.sh, so `/health` reports the real version.
 
@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 PINNED = "v0.7.73"
+# Go module path declared in BangDB's go.mod at v0.7.73 (repo moved to github.com/MinaryHub/BangDB).
 MODULE = "github.com/knoxxr/bangdb"
 
 
