@@ -1,19 +1,28 @@
-# NetEye App Store Screenshots & Graphics
+# NetEye App Store Screenshots, Graphics & Animated Demos
 
-Captured from a live NetEye sensor running with BangDB, offline CISA CSAF/KEV vulnerability matching, IP2ASN attribution, and realistic OT/ICS plant traffic (Siemens S7comm, Rockwell EtherNet/IP·CIP, Schneider Modbus/UMAS, IEC 60870-5-104, DNP3, IEC 61850 GOOSE, PROFINET DCP, OPC UA, and external internet traffic).
+Captured from a live NetEye v0.1.1 sensor running with BangDB, offline CISA CSAF/KEV vulnerability matching, IP2ASN attribution, non-root `Scan LAN` discovery, and realistic OT/ICS plant traffic (Siemens S7comm, Rockwell EtherNet/IP·CIP, Schneider Modbus/UMAS, IEC 60870-5-104, DNP3, IEC 61850 GOOSE, PROFINET DCP, OPC UA, and external internet traffic).
+
+## Animated GIF Walkthroughs (`screenshots/`)
+
+| File | Dimensions | Description |
+|---|---|---|
+| `neteye-demo.gif` | 1280×720 (16:9) | Desktop walkthrough: live Subnet → Purdue Model (L0–L5) transition, PLC deep inspection, alerts, offline CISA CSAF/KEV vulnerabilities, external comms, SHA-256 auto-update & GitHub Support |
+| `neteye-mobile-demo.gif` | 432×768 (9:16) | Android mobile walkthrough: overview & `Scan LAN`, interactive Subnet → Purdue topology, PLC detail, alerts & vulnerabilities |
+
+![NetEye Desktop Demo](neteye-demo.gif)
 
 ## Desktop / Tablet (`desktop/`, 1920×1080 · 16:9)
 For Microsoft Store, macOS, GitHub README, and Google Play 10-inch Tablet listings.
 
 | File | Screen |
 |---|---|
-| `desktop/01-topology-subnet.png` | Main dashboard & real-time subnet topology map |
+| `desktop/01-topology-subnet.png` | Main dashboard (`v0.1.1`, `Scan LAN`) & real-time subnet topology map |
 | `desktop/02-topology-purdue.png` | Purdue Model (L0–L5) layout & Siemens S7-300 PLC asset detail |
 | `desktop/03-alerts-baseline.png` | Security alerts (policy, baseline, process-value & external alerts) |
 | `desktop/04-vulnerabilities.png` | Offline CISA ICS (CSAF) & KEV vulnerability matching |
 | `desktop/05-external-comms.png` | External internet communications & ASN/domain risk analysis |
-| `desktop/06-updates-support.png` | Version management, SHA-256 auto-update & GitHub Issues/Discussions |
-| `desktop/07-login.png` | Sign-in screen with GitHub support links |
+| `desktop/06-updates-support.png` | Version management, SHA-256 auto-update (`MinaryHub/NetEye`) & GitHub Issues/Discussions |
+| `desktop/07-login.png` | Sign-in screen with `MinaryHub/NetEye` GitHub support links |
 
 ## Android Phone (`android/`, 1080×1920 · 9:16)
 For Google Play Store phone screenshots.

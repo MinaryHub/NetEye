@@ -3,6 +3,10 @@
 NetEye는 Nozomi Guardian, Claroty CTD와 같은 계열의 **수동형(passive) OT/ICS 네트워크 보안 모니터**입니다.
 스위치 미러 포트(SPAN/TAP)로 복제된 트래픽이나 PCAP 파일을 읽어 다음을 수행합니다.
 
+![NetEye Live Demo](screenshots/neteye-demo.gif)
+
+> 더 많은 데스크톱·Android 스크린샷과 모바일 데모 GIF는 [`screenshots/`](screenshots/README.md)를 참고하세요.
+
 - **산업용 프로토콜 DPI**: 프로토콜별 기능 코드와 명령을 해석합니다.
 - **자산 식별**: 프로토콜 응답에서 벤더, 모델·주문번호, 펌웨어, 시리얼, 스테이션 이름을 추출하고, 자산의
   역할(PLC, RTU/IED, 엔지니어링 워크스테이션, HMI)을 추정합니다.
