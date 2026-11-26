@@ -206,18 +206,18 @@ pub fn import_file(engine: &Mutex<Engine>, path: &Path, mut progress: impl FnMut
 fn load_intel(engine: &mut Engine, config: &Config) -> Result<(), String> {
     let asn = match intel::AsnDb::load(&config.ipasn_path) {
         Ok(db) => {
-            println!("IP 조직 DB: {} 범위 ({})", db.len(), config.ipasn_path.display());
+            println!("IP-ASN DB: {} ranges ({})", db.len(), config.ipasn_path.display());
             Some(Arc::new(db))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            println!("IP 조직 DB 없음: python tools/ipasn_build.py 로 만들 수 있습니다 ({})", config.ipasn_path.display());
+            println!("IP-ASN DB not found: run `python tools/ipasn_build.py` ({})", config.ipasn_path.display());
             None
         }
         Err(e) => return Err(format!("{}: {e}", config.ipasn_path.display())),
     };
     let blocklist = match intel::Blocklist::load(&config.blocklist_path) {
         Ok(bl) => {
-            println!("위협 목록: {}개 ({})", bl.len(), bl.sources().join(", "));
+            println!("Threat blocklist: {} entries ({})", bl.len(), bl.sources().join(", "));
             Some(Arc::new(bl))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -585,7 +585,7 @@ fn serve() -> Result<(), String> {
     let state = Arc::new(app_state);
 
     if let Some(path) = config_file() {
-        println!("설정 파일: {}", path.display());
+        println!("Config file: {}", path.display());
     }
     state.set_capture(config.interface.clone());
 

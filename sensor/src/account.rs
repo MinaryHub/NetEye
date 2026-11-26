@@ -55,11 +55,11 @@ impl AppState {
 /// Audit record as a SIEM event: sign-ins, lockouts, denied attempts and changes.
 pub fn audit_event(now: i64, username: &str, ip: &str, action: &str, status: u16, detail: &str) -> crate::siem::SiemEvent {
     let (signature, severity, name) = match (action, status) {
-        ("login", 200) => ("NE-AUDIT-LOGIN", "info", "로그인 성공".to_string()),
-        ("login", 429) => ("NE-AUDIT-LOCKOUT", "high", "로그인 잠금 (반복 실패)".to_string()),
-        ("login", _) => ("NE-AUDIT-LOGIN-FAILED", "medium", "로그인 실패".to_string()),
-        (_, 403) if detail.starts_with("denied") => ("NE-AUDIT-DENIED", "medium", format!("권한 없는 요청: {action}")),
-        _ => ("NE-AUDIT-CHANGE", "low", format!("설정 변경: {action}")),
+        ("login", 200) => ("NE-AUDIT-LOGIN", "info", "Sign-in succeeded".to_string()),
+        ("login", 429) => ("NE-AUDIT-LOCKOUT", "high", "Sign-in locked out (repeated failures)".to_string()),
+        ("login", _) => ("NE-AUDIT-LOGIN-FAILED", "medium", "Sign-in failed".to_string()),
+        (_, 403) if detail.starts_with("denied") => ("NE-AUDIT-DENIED", "medium", format!("Unauthorized request: {action}")),
+        _ => ("NE-AUDIT-CHANGE", "low", format!("Configuration changed: {action}")),
     };
     crate::siem::SiemEvent {
         time: now,
@@ -93,14 +93,14 @@ pub async fn middleware(State(s): State<Arc<AppState>>, mut request: Request, ne
         return if access == Access::Page {
             Redirect::to("/login.html").into_response()
         } else {
-            error(StatusCode::UNAUTHORIZED, "로그인이 필요합니다")
+            error(StatusCode::UNAUTHORIZED, "Authentication required")
         };
     };
     if session.must_change_password && access != Access::Session {
         return if access == Access::Page {
             Redirect::to("/login.html").into_response()
         } else {
-            error(StatusCode::FORBIDDEN, "초기 비밀번호를 먼저 변경해야 합니다")
+            error(StatusCode::FORBIDDEN, "Initial password must be changed first")
         };
     }
     if let Access::Role(required) = access
@@ -108,7 +108,7 @@ pub async fn middleware(State(s): State<Arc<AppState>>, mut request: Request, ne
             // Attempts beyond one's role are exactly what an auditor wants to see.
             s.audit(&session.username, &ip, &format!("{method} {path}"), 403,
                     &format!("denied: requires {}", required.as_str()));
-            return error(StatusCode::FORBIDDEN, format!("{} 권한이 필요합니다", required.as_str()));
+            return error(StatusCode::FORBIDDEN, format!("Requires {} role", required.as_str()));
         }
     let user = CurrentUser { username: session.username.clone(), role: session.role, token: token.unwrap() };
     request.extensions_mut().insert(user.clone());
@@ -133,7 +133,7 @@ pub async fn login(State(s): State<Arc<AppState>>, Extension(ClientIp(ip)): Exte
     if let Some(remaining) = s.throttle.locked(&username, &ip) {
         s.audit(&username, &ip, "login", 429, "locked");
         return error(StatusCode::TOO_MANY_REQUESTS,
-                     format!("로그인 시도가 너무 많습니다. {}초 후 다시 시도하세요", remaining.as_secs() + 1));
+                     format!("Too many sign-in attempts. Try again in {}s", remaining.as_secs() + 1));
     }
     let user = s.store.lock().as_ref().and_then(|store| store.get_user(&username).ok().flatten());
     let password = req.password;
@@ -145,7 +145,7 @@ pub async fn login(State(s): State<Arc<AppState>>, Extension(ClientIp(ip)): Exte
     let Some(user) = user.filter(|_| ok) else {
         s.throttle.failure(&username, &ip, exists);
         s.audit(&username, &ip, "login", 401, "invalid credentials");
-        return error(StatusCode::UNAUTHORIZED, "사용자 이름 또는 비밀번호가 올바르지 않습니다");
+        return error(StatusCode::UNAUTHORIZED, "Invalid username or password");
     };
     s.throttle.success(&username, &ip);
     let role = Role::parse(&user.role).unwrap_or(Role::Viewer);
@@ -183,7 +183,7 @@ pub async fn change_password(State(s): State<Arc<AppState>>, Extension(user): Ex
         return error(StatusCode::BAD_REQUEST, e);
     }
     if req.new == req.current {
-        return error(StatusCode::BAD_REQUEST, "새 비밀번호는 현재 비밀번호와 달라야 합니다");
+        return error(StatusCode::BAD_REQUEST, "New password must be different from the current password");
     }
     let Some(mut record) = s.store.lock().as_ref().and_then(|st| st.get_user(&user.username).ok().flatten()) else {
         return error(StatusCode::UNAUTHORIZED, "account no longer exists");
@@ -193,7 +193,7 @@ pub async fn change_password(State(s): State<Arc<AppState>>, Extension(user): Ex
         (auth::verify_password(&req.current, &hash), auth::hash_password(&req.new))
     }).await.unwrap();
     if !ok {
-        return error(StatusCode::FORBIDDEN, "현재 비밀번호가 올바르지 않습니다");
+        return error(StatusCode::FORBIDDEN, "Current password is incorrect");
     }
     let Ok(new_hash) = new_hash else { return error(StatusCode::INTERNAL_SERVER_ERROR, "hashing failed") };
     record.password_hash = new_hash;
@@ -228,14 +228,14 @@ pub async fn create_user(State(s): State<Arc<AppState>>, body: Bytes) -> Respons
     };
     let username = req.username.trim().to_ascii_lowercase();
     if !auth::valid_username(&username) {
-        return error(StatusCode::BAD_REQUEST, "사용자 이름은 3~32자의 영문, 숫자, . _ - 만 사용할 수 있습니다");
+        return error(StatusCode::BAD_REQUEST, "Username must be 3-32 characters using letters, digits, ., _, or -");
     }
     let Some(role) = Role::parse(&req.role) else { return error(StatusCode::BAD_REQUEST, "unknown role") };
     if let Err(e) = auth::check_password_policy(&username, &req.password) {
         return error(StatusCode::BAD_REQUEST, e);
     }
     if s.store.lock().as_ref().and_then(|st| st.get_user(&username).ok().flatten()).is_some() {
-        return error(StatusCode::CONFLICT, "이미 존재하는 사용자입니다");
+        return error(StatusCode::CONFLICT, "User already exists");
     }
     let password = req.password;
     let Ok(hash) = tokio::task::spawn_blocking(move || auth::hash_password(&password)).await.unwrap() else {
@@ -267,7 +267,7 @@ pub async fn update_user(State(s): State<Arc<AppState>>, Path(name): Path<String
         let Some(role) = Role::parse(role) else { return error(StatusCode::BAD_REQUEST, "unknown role") };
         let admins = s.store.lock().as_ref().and_then(|st| st.admin_count().ok()).unwrap_or(0);
         if record.role == "admin" && role != Role::Admin && admins <= 1 {
-            return error(StatusCode::CONFLICT, "마지막 관리자의 권한은 낮출 수 없습니다");
+            return error(StatusCode::CONFLICT, "Cannot demote the last remaining administrator");
         }
         record.role = role.as_str().into();
     }
@@ -293,13 +293,13 @@ pub async fn update_user(State(s): State<Arc<AppState>>, Path(name): Path<String
 pub async fn delete_user(State(s): State<Arc<AppState>>, Extension(user): Extension<CurrentUser>,
                          Path(name): Path<String>) -> Response {
     if name == user.username {
-        return error(StatusCode::CONFLICT, "자기 자신은 삭제할 수 없습니다");
+        return error(StatusCode::CONFLICT, "Cannot delete your own account");
     }
     let store = s.store.lock();
     let Some(store) = store.as_ref() else { return error(StatusCode::SERVICE_UNAVAILABLE, "user store unavailable") };
     match store.get_user(&name) {
         Ok(Some(target)) if target.role == "admin" && store.admin_count().unwrap_or(0) <= 1 =>
-            error(StatusCode::CONFLICT, "마지막 관리자는 삭제할 수 없습니다"),
+            error(StatusCode::CONFLICT, "Cannot delete the last remaining administrator"),
         Ok(Some(_)) => {
             let _ = store.delete_user(&name);
             s.sessions.revoke_user(&name);

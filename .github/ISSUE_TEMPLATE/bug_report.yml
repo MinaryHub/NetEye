@@ -1,0 +1,45 @@
+name: Bug Report
+description: Report a bug, crash, false positive, or platform issue in NetEye
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue clearly, including what you expected to happen.
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows (MSI / Setup.exe)
+        - macOS (Apple Silicon / Intel)
+        - Linux (Debian / Ubuntu / tar.gz)
+        - Android (APK)
+        - Built from source
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: NetEye Version
+      placeholder: e.g., v0.1.1 (visible in the top-left version pill or `neteye version`)
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Launch NetEye ...
+        2. Click ...
+        3. Observe ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs or Screenshots
+      description: Paste any terminal output, error messages, or attach screenshots (redact sensitive IPs/credentials).
+      render: shell

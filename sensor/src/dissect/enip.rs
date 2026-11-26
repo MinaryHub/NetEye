@@ -342,15 +342,15 @@ fn cip(message: &[u8], to_server: bool, f: &mut Finding) {
     f.category = category;
     if to_server {
         if category == FIRMWARE {
-            f.alert = Some(("critical", "CIP 펌웨어 업데이트 (Non-Volatile Storage)".into()));
+            f.alert = Some(("critical", "CIP Firmware Update (Non-Volatile Storage)".into()));
         } else if service == 0x05 && matches!(cls, Some(1) | None) {
-            f.alert = Some(("critical", "CIP Identity Reset (장비 재시작) 명령".into()));
+            f.alert = Some(("critical", "CIP Identity Reset (Device Restart) Command".into()));
         } else if matches!(service, 0x06 | 0x07) {
-            f.alert = Some(("critical", format!("CIP {name} 명령{suffix}").into()));
+            f.alert = Some(("critical", format!("CIP {name} Command{suffix}").into()));
         } else if matches!(cls, Some(0x64 | 0x8E)) && (category == CONFIG || category == WRITE) {
-            f.alert = Some(("high", format!("Logix 컨트롤러/프로그램 객체 변경: {name}").into()));
+            f.alert = Some(("high", format!("Logix Controller/Program Object Modified: {name}").into()));
         } else if cls == Some(0xF5) && category == CONFIG {
-            f.alert = Some(("high", "CIP TCP/IP 설정 변경".into()));
+            f.alert = Some(("high", "CIP TCP/IP Configuration Change".into()));
         }
     }
 }

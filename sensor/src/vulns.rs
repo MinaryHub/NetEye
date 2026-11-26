@@ -18,9 +18,9 @@ fn weight(level: &str) -> f64 {
 
 fn label(level: &str) -> &'static str {
     match level {
-        CONFIRMED => "확정",
-        LIKELY => "유력",
-        _ => "가능",
+        CONFIRMED => "Confirmed",
+        LIKELY => "Likely",
+        _ => "Possible",
     }
 }
 

@@ -188,9 +188,9 @@ fn dissect_s7(data: &[u8], mut to_server: bool) -> Option<Finding> {
         f.operation = if rosctr == 1 { name.clone() } else { format!("{name} (Ack)").into() };
         if rosctr == 1 {
             match fc {
-                0x29 => f.alert = Some(("critical", "S7 PLC Stop 명령".into())),
-                0x1A..=0x1C => f.alert = Some(("critical", format!("S7 프로그램 다운로드: {name}").into())),
-                0x1D..=0x1F => f.alert = Some(("high", format!("S7 프로그램 업로드: {name}").into())),
+                0x29 => f.alert = Some(("critical", "S7 PLC Stop Command".into())),
+                0x1A..=0x1C => f.alert = Some(("critical", format!("S7 Program Download: {name}").into())),
+                0x1D..=0x1F => f.alert = Some(("high", format!("S7 Program Upload: {name}").into())),
                 _ => {}
             }
         }
@@ -218,7 +218,7 @@ fn dissect_s7(data: &[u8], mut to_server: bool) -> Option<Finding> {
             f.operation = "Security: PLC Password".into();
             f.category = SESSION;
             if !is_response {
-                f.alert = Some(("medium", "S7 PLC 보호 암호 전송".into()));
+                f.alert = Some(("medium", "S7 PLC Protection Password Sent".into()));
             }
         } else if group == 3 {
             f.operation = "Block Functions".into();

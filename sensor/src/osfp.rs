@@ -75,22 +75,22 @@ fn tcp_fingerprint(frame: &Frame) -> Option<HostInfo> {
     let win = frame.tcp_window;
     let windows = layout.starts_with("M,N,W,N,N,S") || layout.starts_with("M,N,W,N,N,T");
     let (name, confidence) = match initial {
-        128 if windows && (wscale == Some(8) || win == 64240) => ("Windows 10/11 · Server 2016 이상", 0.5),
+        128 if windows && (wscale == Some(8) || win == 64240) => ("Windows 10/11 · Server 2016+", 0.5),
         128 if windows && wscale == Some(2) && win == 8192 => ("Windows 7/8 · Server 2008/2012", 0.5),
         128 if windows => ("Windows", 0.45),
-        128 if layout == "M,N,N,S" || layout == "M,N,N,S,N,N,T" => ("Windows XP/2003 (구형)", 0.4),
+        128 if layout == "M,N,N,S" || layout == "M,N,N,S,N,N,T" => ("Windows XP/2003 (Legacy)", 0.4),
         64 if layout.starts_with("M,S,T,N,W") || layout.starts_with("M,N,N,S,N,W") => ("Linux / Android", 0.45),
         64 if layout.starts_with("M,N,W,N,N,T,S") => ("macOS / iOS", 0.45),
-        64 if layout.starts_with("M,N,W,S,T") || layout.starts_with("M,N,W,N,N,S") => ("FreeBSD 계열", 0.4),
+        64 if layout.starts_with("M,N,W,S,T") || layout.starts_with("M,N,W,N,N,S") => ("FreeBSD family", 0.4),
         255 if layout == "M" && win == 4128 => ("Cisco IOS", 0.45),
         255 if layout.starts_with("N,N,T,M,N,W") => ("Solaris", 0.4),
-        32 | 64 | 255 if layout.is_empty() || layout == "M" => ("임베디드 TCP/IP 스택 (RTOS)", 0.35),
+        32 | 64 | 255 if layout.is_empty() || layout == "M" => ("Embedded TCP/IP Stack (RTOS)", 0.35),
         _ => return None,
     };
     let kind = if frame.tcp_flags & 0x10 != 0 { "SYN-ACK" } else { "SYN" };
-    let layout = if layout.is_empty() { "없음".to_string() } else { layout };
+    let layout = if layout.is_empty() { "none".to_string() } else { layout };
     Some(HostInfo::os(name, confidence,
-        format!("TCP {kind} 지문: TTL {ttl}(초기 {initial}), 윈도 {win}, 옵션 {layout}")))
+        format!("TCP {kind} fingerprint: TTL {ttl} (initial {initial}), window {win}, options {layout}")))
 }
 
 /// Option order as letters (M=MSS N=NOP W=window scale S=SACK-permitted T=timestamp E=EOL).
@@ -183,7 +183,7 @@ pub fn os_from_text(text: &str) -> Option<(String, f64)> {
             return Some(("MikroTik RouterOS".into(), 0.8));
         }
         if t.to_ascii_lowercase().contains("dropbear") {
-            return Some(("임베디드 Linux (Dropbear)".into(), 0.6));
+            return Some(("Embedded Linux (Dropbear)".into(), 0.6));
         }
         if t.contains("OpenSSH") {
             return Some(("Linux / Unix".into(), 0.5));
@@ -216,7 +216,7 @@ fn tcp_text(frame: &Frame) -> Option<HostInfo> {
         let line = p.split(|&b| b == b'\r' || b == b'\n').next()?;
         let banner = std::str::from_utf8(line).ok()?;
         let (name, confidence) = os_from_text(banner)?;
-        return Some(HostInfo::os(name, confidence, format!("SSH 배너: {}", clip(banner))));
+        return Some(HostInfo::os(name, confidence, format!("SSH banner: {}", clip(banner))));
     }
     let method = p.iter().position(|&b| b == b' ').filter(|&n| (3..=7).contains(&n))?;
     if !p[..method].iter().all(u8::is_ascii_uppercase) {
@@ -281,17 +281,17 @@ fn dhcp(p: &[u8]) -> Option<HostInfo> {
             let kernel = v.split(':').find_map(|f| f.strip_prefix("Linux-")).map(major_minor);
             (kernel.map(|k| format!("Linux {k}")).unwrap_or_else(|| "Linux".into()), 0.65)
         } else if v.starts_with("udhcp") {
-            ("임베디드 Linux (BusyBox)".into(), 0.6)
+            ("Embedded Linux (BusyBox)".into(), 0.6)
         } else {
             return None;
         };
-        Some(OsGuess { name, confidence, evidence: format!("DHCP 벤더 클래스: {}", clip(v)) })
+        Some(OsGuess { name, confidence, evidence: format!("DHCP vendor class: {}", clip(v)) })
     }).or_else(|| {
         // Apple clients send no vendor class but a recognisable parameter list.
         let params = params?;
         params.starts_with(&[1, 121, 3, 6, 15]).then(|| params.contains(&108) || params.contains(&114))
             .filter(|&apple| apple)
-            .map(|_| OsGuess { name: "macOS / iOS".into(), confidence: 0.6, evidence: "DHCP 요청 옵션 순서 (Apple)".into() })
+            .map(|_| OsGuess { name: "macOS / iOS".into(), confidence: 0.6, evidence: "DHCP parameter request order (Apple)".into() })
     });
     info.os = os;
     Some(info)
@@ -299,7 +299,9 @@ fn dhcp(p: &[u8]) -> Option<HostInfo> {
 
 /// Stored results that later rules no longer support (re-checked when the database loads).
 pub fn stale_os(ip: Option<u32>, os: &str, evidence: &str) -> bool {
-    (evidence.starts_with("TCP ") && ip.is_some_and(|ip| !decode::is_private_ip(ip))) || os.starts_with("Windows (버전")
+    (evidence.starts_with("TCP ") && ip.is_some_and(|ip| !decode::is_private_ip(ip)))
+        || os.starts_with("Windows (버전")
+        || os.starts_with("Windows (version")
 }
 
 pub fn valid_hostname(h: &str) -> bool {
@@ -362,7 +364,7 @@ fn browser(p: &[u8]) -> Option<HostInfo> {
         "Linux / Unix (Samba)".to_string()
     } else {
         match (major, minor) {
-            (10, 0) => "Windows 10/11 · Server 2016 이상".into(),
+            (10, 0) => "Windows 10/11 · Server 2016+".into(),
             (6, 3) => "Windows 8.1 · Server 2012 R2".into(),
             (6, 2) => "Windows 8 · Server 2012".into(),
             (6, 1) => "Windows 7 · Server 2008 R2".into(),
@@ -372,7 +374,7 @@ fn browser(p: &[u8]) -> Option<HostInfo> {
         }
     };
     if !os.is_empty() {
-        info.os = Some(OsGuess { name: os, confidence: 0.75, evidence: format!("NetBIOS 브라우저 알림: OS 버전 {major}.{minor}") });
+        info.os = Some(OsGuess { name: os, confidence: 0.75, evidence: format!("NetBIOS Browser announcement: OS version {major}.{minor}") });
     }
     Some(info)
 }

@@ -16,17 +16,17 @@ pub const FIRMWARE: &str = "firmware";
 
 pub fn category_label(category: &str) -> &'static str {
     match category {
-        READ => "읽기",
-        MONITOR => "모니터링",
-        SESSION => "세션",
-        DISCOVERY => "탐색",
-        DIAGNOSTIC => "진단",
-        WRITE => "쓰기",
-        COMMAND => "제어 명령",
-        CONFIG => "설정 변경",
-        PROGRAM => "프로그램 변경",
-        CONTROL => "운전 상태 제어",
-        FIRMWARE => "펌웨어",
+        READ => "Read",
+        MONITOR => "Monitor",
+        SESSION => "Session",
+        DISCOVERY => "Discovery",
+        DIAGNOSTIC => "Diagnostic",
+        WRITE => "Write",
+        COMMAND => "Command",
+        CONFIG => "Configuration",
+        PROGRAM => "Program",
+        CONTROL => "State Control",
+        FIRMWARE => "Firmware",
         _ => "",
     }
 }

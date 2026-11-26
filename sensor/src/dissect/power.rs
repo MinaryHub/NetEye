@@ -70,7 +70,7 @@ pub fn dissect_dnp3(payload: &[u8], _to_server: bool, out: &mut Vec<Finding>) {
     }
     if master
         && let Some(severity) = dnp3_alert(app_fc) {
-            f.alert = Some((severity, format!("DNP3 {name} 명령").into()));
+            f.alert = Some((severity, format!("DNP3 {name} Command").into()));
         }
     f.operation = name;
     f.category = category;
@@ -208,20 +208,20 @@ pub fn dissect_iec104(payload: &[u8], to_server: bool, out: &mut Vec<Finding>) {
             f.category = match type_id {
                 45..=69 => {
                     if cot == 6 {
-                        f.alert = Some(("high", format!("IEC 104 원격 제어 명령: {name}").into()));
+                        f.alert = Some(("high", format!("IEC 104 Remote Control Command: {name}").into()));
                         iec104_values(apdu, type_id, &mut f);
                     }
                     COMMAND
                 }
                 105 => {
                     if cot == 6 {
-                        f.alert = Some(("critical", "IEC 104 Reset Process 명령".into()));
+                        f.alert = Some(("critical", "IEC 104 Reset Process Command".into()));
                     }
                     CONTROL
                 }
                 110..=113 => {
                     if cot == 6 {
-                        f.alert = Some(("medium", format!("IEC 104 파라미터 변경: {name}").into()));
+                        f.alert = Some(("medium", format!("IEC 104 Parameter Change: {name}").into()));
                     }
                     CONFIG
                 }

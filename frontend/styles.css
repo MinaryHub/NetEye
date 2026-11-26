@@ -451,7 +451,14 @@ body[data-role="operator"] [data-min-role="admin"] { display: none !important; }
 .password-dialog form { display: grid; gap: 12px; }
 .password-dialog h2 { margin: 0 0 4px; font-size: 15px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
-@media (max-width: 680px) { .user-menu { border-left: 0; padding-left: 0; } .topbar-right { gap: 8px; } }
+@media (max-width: 780px) {
+  .topbar { height: auto; min-height: 58px; padding: 10px 4.2%; flex-wrap: wrap; gap: 10px; }
+  .topbar-label { display: none; }
+  .topbar-right { width: 100%; flex-wrap: wrap; justify-content: space-between; gap: 8px 10px; }
+  .status-pill { padding: 5px 9px; font-size: 10px; white-space: nowrap; }
+  .user-menu { margin-left: auto; border-left: 0; padding-left: 0; gap: 8px; flex-wrap: wrap; }
+  .support-dropdown { left: 0; right: auto; }
+}
 .login-card[hidden], .form-error[hidden] { display: none; }
 
 /* --- SIEM status (phase 6) --- */

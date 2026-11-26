@@ -307,7 +307,7 @@ async fn set_capture_interface(State(s): State<Arc<AppState>>, Json(req): Json<C
     s.invalidate();
     match saved {
         Ok(path) => Json(json!({"ok": true, "config_file": path.display().to_string()})).into_response(),
-        Err(e) => Json(json!({"ok": true, "warning": format!("수집은 전환했지만 설정 파일에 저장하지 못했습니다: {e}")})).into_response(),
+        Err(e) => Json(json!({"ok": true, "warning": format!("Capture switched, but failed to save config file: {e}")})).into_response(),
     }
 }
 
@@ -537,7 +537,7 @@ async fn upload_pcap(State(s): State<Arc<AppState>>, headers: HeaderMap, body: B
         // A parser bug on a hostile capture must not leave the import slot stuck as "running".
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             import_file(&state.engine, &temp, move |n| { import.lock()["frames"] = n.into(); })
-        })).unwrap_or_else(|_| Err(std::io::Error::other("캡처 파일 분석 중 내부 오류 (손상된 파일)")));
+        })).unwrap_or_else(|_| Err(std::io::Error::other("Internal error while analyzing capture file (corrupted file)")));
         {
             let mut st = state.import.lock();
             match result {

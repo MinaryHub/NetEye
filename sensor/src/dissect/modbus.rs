@@ -195,7 +195,7 @@ fn dissect_pdu(pdu: &[u8], unit: u8, tid: u16, to_server: bool) -> Finding {
             f.operation = Cow::Owned(format!("Diagnostics: {sub_name}"));
             f.category = sub_category;
             if to_server {
-                f.alert = Some((severity, Cow::Owned(format!("Modbus 진단 명령: {sub_name}"))));
+                f.alert = Some((severity, Cow::Owned(format!("Modbus Diagnostic Command: {sub_name}"))));
             }
         }
     } else if fc == 43 && pdu.get(1) == Some(&0x0E) {
@@ -214,11 +214,11 @@ fn dissect_pdu(pdu: &[u8], unit: u8, tid: u16, to_server: bool) -> Finding {
         f.detail("umas_function", Detail::Int(code as i64));
         if to_server {
             if umas_category == CONTROL {
-                f.alert = Some(("critical", Cow::Owned(format!("Schneider PLC 운전 상태 변경: {umas_name}"))));
+                f.alert = Some(("critical", Cow::Owned(format!("Schneider PLC Run State Change: {umas_name}"))));
             } else if matches!(code, 0x30..=0x32) {
-                f.alert = Some(("critical", Cow::Owned(format!("Schneider PLC 프로그램 다운로드: {umas_name}"))));
+                f.alert = Some(("critical", Cow::Owned(format!("Schneider PLC Program Download: {umas_name}"))));
             } else if matches!(code, 0x33..=0x35) {
-                f.alert = Some(("high", Cow::Owned(format!("Schneider PLC 프로그램 업로드: {umas_name}"))));
+                f.alert = Some(("high", Cow::Owned(format!("Schneider PLC Program Upload: {umas_name}"))));
             }
         }
         f.operation = umas_name;

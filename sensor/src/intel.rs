@@ -115,7 +115,7 @@ pub fn well_known(asn: u32) -> Option<&'static str> {
         23576 | 38099 | 38661 => "NAVER",
         10158 | 38102 | 9764 => "Kakao",
         4766 | 9947 | 17858 | 38369 => "KT",
-        9318 | 10049 | 17839 => "SK브로드밴드",
+        9318 | 10049 | 17839 => "SK Broadband",
         3786 | 17853 => "LG U+",
         3462 => "HiNet (Chunghwa Telecom)",
         2914 => "NTT",
@@ -130,7 +130,7 @@ pub fn well_known(asn: u32) -> Option<&'static str> {
         30148 => "Sucuri",
         46489 => "Twitch",
         47541 | 47542 => "VK",
-        9644 => "SK텔레콤",
+        9644 => "SK Telecom",
         45974 => "NHN Cloud",
         399358 => "Anthropic",
         62014 | 62041 | 59930 => "Telegram",
@@ -142,7 +142,7 @@ pub fn well_known(asn: u32) -> Option<&'static str> {
         22822 => "Edgio (Limelight)",
         60068 => "CDN77",
         15133 => "Edgecast",
-        4808 | 4837 | 4134 => "중국 통신사 (China Unicom/Telecom)",
+        4808 | 4837 | 4134 => "China Unicom / Telecom",
         _ => return None,
     })
 }
@@ -203,7 +203,7 @@ impl Blocklist {
                 continue; // refuse entries that would cover a large part of the internet
             }
             let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix) };
-            let source = if comment.is_empty() { "사용자 목록" } else { comment };
+            let source = if comment.is_empty() { "Custom Blocklist" } else { comment };
             let id = match sources.iter().position(|s| s == source) {
                 Some(i) => i,
                 None => {
@@ -265,21 +265,21 @@ pub fn internet_service(transport: Transport, port: u16) -> Option<&'static str>
         (Transport::Udp, 443) => "QUIC (HTTP/3)",
         (Transport::Udp, 123) => "NTP",
         (Transport::Tcp, 853) => "DNS over TLS",
-        (Transport::Tcp, 25 | 465 | 587) => "메일 (SMTP)",
-        (Transport::Tcp, 993) => "메일 (IMAPS)",
-        (Transport::Tcp, 995) => "메일 (POP3S)",
+        (Transport::Tcp, 25 | 465 | 587) => "Mail (SMTP)",
+        (Transport::Tcp, 993) => "Mail (IMAPS)",
+        (Transport::Tcp, 995) => "Mail (POP3S)",
         (Transport::Tcp, 22) => "SSH",
         (Transport::Tcp, 21) => "FTP",
-        (Transport::Tcp, 5223) => "Apple 푸시",
-        (Transport::Tcp, 5228) => "Google 푸시",
-        (Transport::Udp, 3478 | 3479 | 19302..=19309) => "STUN/TURN (화상 통화)",
-        (Transport::Tcp, 8080 | 8443) => "HTTP (대체 포트)",
+        (Transport::Tcp, 5223) => "Apple Push",
+        (Transport::Tcp, 5228) => "Google Push",
+        (Transport::Udp, 3478 | 3479 | 19302..=19309) => "STUN/TURN (Video/Voice)",
+        (Transport::Tcp, 8080 | 8443) => "HTTP (Alt Port)",
         (Transport::Udp, 500 | 4500) => "IPsec VPN",
         (Transport::Udp, 1194) | (Transport::Tcp, 1194) => "OpenVPN",
         (Transport::Udp, 51820) => "WireGuard",
-        (Transport::Tcp, 3389) => "원격 데스크톱 (RDP)",
+        (Transport::Tcp, 3389) => "Remote Desktop (RDP)",
         (Transport::Tcp, 5900..=5903) => "VNC",
-        (Transport::Tcp, 445) => "SMB (파일 공유)",
+        (Transport::Tcp, 445) => "SMB (File Share)",
         (Transport::Tcp | Transport::Udp, 1900) => "SSDP",
         _ => return None,
     })

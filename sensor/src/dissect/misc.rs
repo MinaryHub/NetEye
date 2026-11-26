@@ -50,7 +50,7 @@ pub fn slmp(payload: &[u8], _to_server: bool, out: &mut Vec<Finding>) -> bool {
             _ => None,
         };
         if let Some(severity) = severity {
-            f.alert = Some((severity, format!("MELSEC PLC {name} 명령").into()));
+            f.alert = Some((severity, format!("MELSEC PLC {name} Command").into()));
         }
         f.operation = name;
         f.category = category;
@@ -99,7 +99,7 @@ pub fn opcua(payload: &[u8], to_server: bool, out: &mut Vec<Finding>) -> bool {
             let policy = latin1(&payload[16..(16 + uri_len as usize).min(payload.len())]);
             f.detail("security_policy", Detail::Str(policy.rsplit('#').next().unwrap_or("").to_string()));
             if policy.ends_with("#None") {
-                f.alert = Some(("low", "OPC UA 보안 정책 None(암호화 없음) 사용".into()));
+                f.alert = Some(("low", "OPC UA SecurityPolicy#None (unencrypted)".into()));
             }
         }
     }

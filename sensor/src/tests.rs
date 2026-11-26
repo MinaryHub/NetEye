@@ -151,7 +151,7 @@ fn modbus_force_listen_only_and_dedup() {
 fn s7_plc_stop() {
     let s7 = s7_header(1, 1, b"\x29\x00\x00\x00\x00\x00\x09P_PROGRAM", &[]);
     let s = run(&[tcp("10.0.0.40", "10.0.0.11", 50100, 102, &tpkt_cotp(&s7))]);
-    assert_eq!(s["alerts"][0]["title"], "S7 PLC Stop 명령");
+    assert_eq!(s["alerts"][0]["title"], "S7 PLC Stop Command");
     let plc = &by_label(&s)["10.0.0.11"];
     assert_eq!(plc["vendor"], "Siemens");
     assert_eq!(plc["device_type"], "PLC (Siemens S7)");
@@ -162,7 +162,7 @@ fn s7_download_block_is_attributed_to_workstation() {
     let s7 = s7_header(1, 2, &[0x1B, 0], &[]);
     let s = run(&[tcp_rev("10.0.0.11", "10.0.0.40", 102, 50100, &tpkt_cotp(&s7))]);
     let alert = &s["alerts"][0];
-    assert!(alert["title"].as_str().unwrap().contains("다운로드"));
+    assert!(alert["title"].as_str().unwrap().contains("Download"));
     assert_eq!((alert["src"].as_str(), alert["dst"].as_str()), (Some("10.0.0.40"), Some("10.0.0.11")));
     assert_eq!(by_label(&s)["10.0.0.11"]["device_type"], "PLC (Siemens S7)");
     assert_ne!(by_label(&s)["10.0.0.40"]["device_type"], "PLC (Siemens S7)");
@@ -252,7 +252,7 @@ fn cip_reset_and_logix_write_tag() {
 fn dnp3_cold_restart_and_iec104() {
     let frame = [&b"\x05\x64\x08\xc4\x0a\x00\x01\x00\x00\x00"[..], b"\xc0\xc1\x0d", b"\x00\x00"].concat();
     let s = run(&[tcp("10.0.1.1", "10.0.1.50", 50000, 20000, &frame)]);
-    assert_eq!(s["alerts"][0]["title"], "DNP3 Cold Restart 명령");
+    assert_eq!(s["alerts"][0]["title"], "DNP3 Cold Restart Command");
     assert_eq!(by_label(&s)["10.0.1.50"]["device_type"], "RTU/IED (DNP3 outstation)");
 
     let asdu = [0x2D, 1, 6, 0, 1, 0, 1, 0, 0, 0x81];
@@ -326,7 +326,7 @@ fn slmp_remote_stop_on_custom_port() {
     frame.extend((tail.len() as u16).to_le_bytes());
     frame.extend(tail);
     let s = run(&[tcp("10.0.3.5", "10.0.3.10", 50000, 5007, &frame)]);
-    assert_eq!(s["alerts"][0]["title"], "MELSEC PLC Remote STOP 명령");
+    assert_eq!(s["alerts"][0]["title"], "MELSEC PLC Remote STOP Command");
     assert_eq!(by_label(&s)["10.0.3.10"]["vendor"], "Mitsubishi Electric");
 }
 
@@ -420,7 +420,7 @@ fn baseline_new_operation_new_asset_and_link() {
     feed(&mut e, &[tcp("10.0.0.20", "10.0.0.10", 50000, 502, &mbap(1, &WRITE_REG))], T0 + 10_000);
     let alerts = baseline_alerts(&mut e);
     assert_eq!(alerts.len(), 1);
-    assert_eq!(alerts[0]["title"], "새로운 명령: Modbus/TCP Write Single Register");
+    assert_eq!(alerts[0]["title"], "New command: Modbus/TCP Write Single Register");
     assert_eq!(alerts[0]["severity"], "medium");
     assert_eq!(alerts[0]["baseline"]["kind"], "op");
 
@@ -433,8 +433,8 @@ fn baseline_new_operation_new_asset_and_link() {
                             "00:0c:29:00:00:66", PLC_MAC, 0x18)], T0 + 10_000);
     let titles: HashMap<String, Value> = baseline_alerts(&mut e).into_iter()
         .map(|a| (a["title"].as_str().unwrap().to_string(), a)).collect();
-    assert!(titles.contains_key("신규 자산 발견"));
-    assert_eq!(titles["새로운 통신: Modbus/TCP"]["severity"], "high");
+    assert!(titles.contains_key("New asset discovered"));
+    assert_eq!(titles["New communication: Modbus/TCP"]["severity"], "high");
     assert_eq!(titles.len(), 2);
 }
 
@@ -520,7 +520,7 @@ fn vulnerability_matching_from_traffic() {
     assert_eq!(ids, vec!["ICSA-T-01", "ICSA-T-02"]); // ET 200SP must not match ET 200S
     assert_eq!(plc["risk_level"], "critical");
     assert_eq!(s["stats"]["kev_assets"], 1);
-    assert_eq!(s["alerts"][0]["title"], "악용 중인 취약점(KEV) 보유 자산");
+    assert_eq!(s["alerts"][0]["title"], "Asset with actively exploited vulnerability (KEV)");
 
     feed(&mut e, &[szl_response("6ES7 151-8AB01-0AB0", (3, 2, 17))], T0 + 100_000);
     let s = snap(&mut e);
@@ -568,7 +568,7 @@ fn polling_stop_raises_silence_alert_once() {
     }
     let alerts = anomaly_alerts(&mut e);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
-    assert_eq!(alerts[0]["title"], "통신 중단: Modbus/TCP");
+    assert_eq!(alerts[0]["title"], "Communication stopped: Modbus/TCP");
     assert_eq!(alerts[0]["severity"], "high");
     assert_eq!((alerts[0]["src"].as_str(), alerts[0]["dst"].as_str()), (Some("10.0.5.20"), Some("10.0.5.10")));
     assert_eq!(alerts[0]["count"], 1, "reported once per gap");
@@ -599,8 +599,8 @@ fn flood_raises_spike_and_interval_alerts_and_siem_signatures() {
     }
     e.process_raw(&a, t + 60_000);
     let titles: Vec<String> = anomaly_alerts(&mut e).iter().map(|a| a["title"].as_str().unwrap().to_string()).collect();
-    assert!(titles.contains(&"트래픽 급증: Modbus/TCP".to_string()), "{titles:?}");
-    assert!(titles.contains(&"폴링 주기 변화: Modbus/TCP".to_string()), "{titles:?}");
+    assert!(titles.contains(&"Traffic spike: Modbus/TCP".to_string()), "{titles:?}");
+    assert!(titles.contains(&"Polling interval changed: Modbus/TCP".to_string()), "{titles:?}");
     let signatures: Vec<String> = e.take_events().into_iter().map(|ev| ev.signature).collect();
     assert!(signatures.contains(&"NE-ANOMALY-VOLUME".to_string()), "{signatures:?}");
     assert!(signatures.contains(&"NE-ANOMALY-INTERVAL".to_string()));
@@ -719,12 +719,12 @@ fn setpoint_tampering_new_registers_and_coil_states_are_flagged() {
                    tcp("10.0.6.20", "10.0.6.10", 50000, 502, &mbap(1, &[5, 0, 7, 0x00, 0x00]))], T0 + 70_000);
     let alerts: HashMap<String, Value> = anomaly_alerts(&mut e).into_iter()
         .map(|a| (a["title"].as_str().unwrap().to_string(), a)).collect();
-    let range = &alerts["공정 값 범위 이탈: u1 HR16"];
+    let range = &alerts["Process value out of range: u1 HR16"];
     assert_eq!(range["severity"], "high");
     assert_eq!((range["src"].as_str(), range["dst"].as_str()), (Some("10.0.6.20"), Some("10.0.6.10")));
     assert_eq!((range["details"]["value"].as_i64(), range["details"]["learned_max"].as_i64()), (Some(3500), Some(1500)));
-    assert!(alerts.contains_key("학습되지 않은 주소에 쓰기: u1 HR99"));
-    assert!(alerts.contains_key("학습되지 않은 상태 값: u1 CO7"));
+    assert!(alerts.contains_key("Write to unlearned address: u1 HR99"));
+    assert!(alerts.contains_key("Unlearned state value: u1 CO7"));
     let signatures: Vec<String> = e.take_events().into_iter().map(|ev| ev.signature).collect();
     for sig in ["NE-PROCESS-RANGE", "NE-PROCESS-NEWPOINT", "NE-PROCESS-STATE"] {
         assert!(signatures.contains(&sig.to_string()), "{sig} in {signatures:?}");
@@ -790,7 +790,7 @@ fn modbus_read_responses_are_paired_and_judged() {
     feed(&mut e, &poll(101, 950, 1013), t + 2000);
     let alerts = anomaly_alerts(&mut e);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
-    assert_eq!(alerts[0]["title"], "측정값 범위 이탈: u1 HR100");
+    assert_eq!(alerts[0]["title"], "Measured value out of range: u1 HR100");
     assert_eq!(alerts[0]["severity"], "medium");
     assert_eq!((alerts[0]["src"].as_str(), alerts[0]["dst"].as_str()), (Some("10.0.7.20"), Some("10.0.7.10")));
 
@@ -913,7 +913,7 @@ fn logix_read_tag_replies_are_paired_by_sender_context() {
     feed(&mut e, &[pressure, level_req, level_resp, pressure_resp], t);
     let alerts = anomaly_alerts(&mut e);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
-    assert_eq!(alerts[0]["title"], "측정값 범위 이탈: Tank_Level");
+    assert_eq!(alerts[0]["title"], "Measured value out of range: Tank_Level");
     assert_eq!(points_of(&snap(&mut e), "10.0.8.13")["Pressure"]["last"], 7.0);
     assert!(e.take_events().iter().any(|ev| ev.signature == "NE-MEASURE-RANGE"));
 
@@ -1026,7 +1026,7 @@ fn tcp_syn_fingerprint_names_internal_windows_hosts_only() {
     };
     let s = run(&[syn("10.0.0.20"), syn("8.8.4.4")]);
     let a = by_label(&s);
-    assert_eq!(a["10.0.0.20"]["os"], "Windows 10/11 · Server 2016 이상");
+    assert_eq!(a["10.0.0.20"]["os"], "Windows 10/11 · Server 2016+");
     assert!(a["8.8.4.4"].get("os").is_none(), "internet hosts are not fingerprinted");
 }
 
@@ -1107,8 +1107,8 @@ fn write_sweeps_over_unlearned_addresses_fold_into_one_alert() {
     }).collect();
     feed(&mut e, &sweep, T0 + 60_000);
     let alerts = anomaly_alerts(&mut e);
-    let individual = alerts.iter().filter(|a| a["title"].as_str().unwrap().starts_with("학습되지 않은 주소에 쓰기: ")).count();
-    let summary: Vec<&Value> = alerts.iter().filter(|a| a["title"] == "학습되지 않은 주소에 쓰기 (다수 주소)").collect();
+    let individual = alerts.iter().filter(|a| a["title"].as_str().unwrap().starts_with("Write to unlearned address: ")).count();
+    let summary: Vec<&Value> = alerts.iter().filter(|a| a["title"] == "Write to unlearned address (multiple addresses)").collect();
     assert_eq!((individual, summary.len()), (20, 1));
     assert_eq!(summary[0]["count"], 40);
     assert_eq!(summary[0]["severity"], "high");
@@ -1139,8 +1139,8 @@ fn a_full_point_table_still_reports_writes_to_unknown_addresses() {
     feed(&mut e, &[tcp("10.0.6.20", "10.0.6.10", 50000, 502, &mbap(3, &[6, 0, 7, 0, 1]))], T0 + 600_000_000);
     let alerts = anomaly_alerts(&mut e);
     let titles: Vec<&str> = alerts.iter().map(|a| a["title"].as_str().unwrap()).collect();
-    assert!(titles.contains(&"공정 포인트 추적 한도 도달"), "{titles:?}");
-    let sweep = alerts.iter().find(|a| a["title"] == "학습되지 않은 주소에 쓰기 (다수 주소)").expect("write still reported");
+    assert!(titles.contains(&"Process point tracking limit reached"), "{titles:?}");
+    let sweep = alerts.iter().find(|a| a["title"] == "Write to unlearned address (multiple addresses)").expect("write still reported");
     assert_eq!(sweep["details"]["points"], json!(["u3 HR7"]));
     assert_eq!(e.points.len(), crate::engine::MAX_POINTS, "nothing more is stored");
 }
@@ -1205,7 +1205,7 @@ fn internet_destinations_get_names_and_services() {
     assert_eq!(by_label(&s)["8.8.4.4"]["domains"], json!(["update.example.com"]));
     // A nameless destination on an unusual port is flagged, an ordinary HTTPS one is not.
     let odd = ext["1.1.1.1"]["reasons"].as_array().unwrap();
-    assert!(odd.contains(&json!("비표준 포트 7777/TCP")) && odd.contains(&json!("DNS·SNI 이름 없이 직접 접속")));
+    assert!(odd.contains(&json!("Non-standard port 7777/TCP")) && odd.contains(&json!("Direct IP connection without DNS/SNI")));
     assert!(ext["8.8.4.4"]["reasons"].as_array().unwrap().is_empty());
     assert!(ext_titles(&s).is_empty(), "ordinary browsing raises no alert");
 }
@@ -1237,15 +1237,15 @@ fn risky_internet_conversations_raise_alerts() {
     e.emit_events = true;
     let s = snap(&mut e);
     let titles = ext_titles(&s);
-    for t in ["OT 장비의 인터넷 통신", "산업 프로토콜의 인터넷 통신", "인터넷에서 내부 서비스로 접속", "위협 인텔리전스 목록 주소와 통신"] {
+    for t in ["OT device internet communication", "Industrial protocol over the internet", "Inbound internet access to internal service", "Communication with threat intelligence IP"] {
         assert!(titles.contains(&t.to_string()), "{t} in {titles:?}");
     }
     let alerts: HashMap<String, Value> = s["alerts"].as_array().unwrap().iter()
         .map(|a| (a["title"].as_str().unwrap().to_string(), a.clone())).collect();
-    assert_eq!(alerts["인터넷에서 내부 서비스로 접속"]["severity"], "critical", "RDP from the internet");
-    assert_eq!(alerts["인터넷에서 내부 서비스로 접속"]["src"], "1.2.3.4");
-    assert_eq!(alerts["인터넷에서 내부 서비스로 접속"]["count"], 1, "only the accepted RDP session");
-    assert_eq!(alerts["위협 인텔리전스 목록 주소와 통신"]["details"]["threat_list"], "Feodo Tracker");
+    assert_eq!(alerts["Inbound internet access to internal service"]["severity"], "critical", "RDP from the internet");
+    assert_eq!(alerts["Inbound internet access to internal service"]["src"], "1.2.3.4");
+    assert_eq!(alerts["Inbound internet access to internal service"]["count"], 1, "only the accepted RDP session");
+    assert_eq!(alerts["Communication with threat intelligence IP"]["details"]["threat_list"], "Feodo Tracker");
     let ext = externals(&s);
     assert_eq!(ext["5.6.7.8"]["score"], 100);
     assert_eq!(s["external"][0]["ip"], "5.6.7.8", "most suspicious first");
@@ -1312,8 +1312,8 @@ fn inbound_sprays_from_many_addresses_fold_into_a_summary() {
     }
     let s = run(&frames);
     let alerts: Vec<&Value> = s["alerts"].as_array().unwrap().iter().filter(|a| a["source"] == "external").collect();
-    let individual = alerts.iter().filter(|a| a["title"] == "인터넷에서 내부 서비스로 접속").count();
-    let summary: Vec<&&Value> = alerts.iter().filter(|a| a["title"] == "인터넷에서 내부 서비스로 접속 (다수 주소)").collect();
+    let individual = alerts.iter().filter(|a| a["title"] == "Inbound internet access to internal service").count();
+    let summary: Vec<&&Value> = alerts.iter().filter(|a| a["title"] == "Inbound internet access to internal service (multiple addresses)").collect();
     assert_eq!((individual, summary.len()), (20, 1));
     assert_eq!(summary[0]["count"], 10);
     assert_eq!(summary[0]["details"]["peers"].as_array().unwrap().len(), 10);
@@ -1330,7 +1330,7 @@ fn each_new_summary_peer_reaches_the_siem_with_its_address() {
         frames.push(tcp_full("10.0.0.30", &peer, 3389, 40000, &[], HMI_MAC, PLC_MAC, 0x12));
     }
     feed(&mut e, &frames, T0);
-    let peers: Vec<String> = e.take_events().iter().filter(|ev| ev.name.ends_with("(다수 주소)"))
+    let peers: Vec<String> = e.take_events().iter().filter(|ev| ev.name.ends_with("(multiple addresses)"))
         .filter_map(|ev| ev.details["peer"].as_str().map(str::to_string)).collect();
     assert_eq!(peers.len(), 5, "{peers:?}");
     assert!(peers.contains(&"2.2.3.25".to_string()));
@@ -1351,12 +1351,12 @@ fn a_full_alert_table_evicts_old_noise_and_folds_the_rest() {
     let alerts = s["alerts"].as_array().unwrap();
     // New-host alerts are high severity: they are admitted up to twice the limit, then folded.
     assert!(s["stats"]["alert_open"].as_u64().unwrap() <= 601, "bounded: {}", s["stats"]["alert_open"]);
-    let overflow = alerts.iter().find(|a| a["title"].as_str().unwrap().starts_with("경고 수 한도 도달")).expect("summary");
+    let overflow = alerts.iter().find(|a| a["title"].as_str().unwrap().starts_with("Alert limit reached")).expect("summary");
     assert_eq!(overflow["details"]["recent"].as_array().unwrap().len(), 50, "most recent kept");
     assert!(overflow["count"].as_u64().unwrap() > 50);
     // Every folded alert is forwarded on its own, carrying what was folded.
     let events = e.take_events();
-    let folded: Vec<_> = events.iter().filter(|ev| ev.name.starts_with("경고 수 한도")).collect();
+    let folded: Vec<_> = events.iter().filter(|ev| ev.name.starts_with("Alert limit")).collect();
     // At most FOLD_EVENTS_PER_KEY individual events per drain; the rest go out in one aggregate
     // event carrying their entries, so every fold is accounted for with its content.
     let aggregate = folded.iter().find(|ev| ev.details.get("aggregated_events").is_some()).expect("aggregate");
@@ -1367,7 +1367,7 @@ fn a_full_alert_table_evicts_old_noise_and_folds_the_rest() {
         .all(|ev| ev.details["src"].as_str().is_some_and(|s| s.starts_with("10.1."))));
 
     // Acknowledged alerts make room again for new ones.
-    let ids: Vec<u64> = alerts.iter().filter(|a| !a["title"].as_str().unwrap().starts_with("경고 수"))
+    let ids: Vec<u64> = alerts.iter().filter(|a| !a["title"].as_str().unwrap().starts_with("Alert limit"))
         .take(100).map(|a| a["id"].as_u64().unwrap()).collect();
     for id in ids {
         e.acknowledge(id);
@@ -1390,7 +1390,7 @@ fn threat_list_matches_are_never_folded() {
     }).collect();
     feed(&mut e, &frames, T0);
     let s = snap(&mut e);
-    let threat = s["alerts"].as_array().unwrap().iter().filter(|a| a["title"] == "위협 인텔리전스 목록 주소와 통신").count();
+    let threat = s["alerts"].as_array().unwrap().iter().filter(|a| a["title"] == "Communication with threat intelligence IP").count();
     assert_eq!(threat, 40);
 }
 

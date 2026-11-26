@@ -215,6 +215,7 @@ fn build_ipv4(src: Ipv4Addr, dst: Ipv4Addr, proto: u8, l4: &[u8]) -> Vec<u8> {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_tcp_frame(
     src_ip: Ipv4Addr,
     dst_ip: Ipv4Addr,
@@ -465,7 +466,7 @@ where
                         shared_frames.lock().extend(host_frames);
                     }
                     let done = done_hosts.fetch_add(1, Ordering::Relaxed) + 1;
-                    if done % 8 == 0 || done == total {
+                    if done.is_multiple_of(8) || done == total {
                         on_progress(done, total, found_hosts.load(Ordering::Relaxed));
                     }
                 }

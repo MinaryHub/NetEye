@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions & Community Discussions
+    url: https://github.com/MinaryHub/NetEye/discussions
+    about: Ask usage questions, share OT/ICS setups, or discuss ideas in GitHub Discussions.
+  - name: Security Vulnerability Disclosure
+    url: https://github.com/MinaryHub/NetEye/security/policy
+    about: Please review SECURITY.md before reporting security vulnerabilities.

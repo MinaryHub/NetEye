@@ -49,7 +49,7 @@ pub fn goose(payload: &[u8], out: &mut Vec<Finding>) {
                     0x86 => f.detail("sqNum", Detail::Int(uint(inner))),
                     0x87 if inner.first().is_some_and(|b| *b != 0) => {
                         f.detail("simulation", Detail::Bool(true));
-                        f.alert = Some(("medium", "GOOSE 시뮬레이션/테스트 플래그가 설정된 메시지".into()));
+                        f.alert = Some(("medium", "GOOSE message with simulation/test flag set".into()));
                     }
                     0x88 => f.detail("confRev", Detail::Int(uint(inner))),
                     _ => {}
@@ -70,11 +70,11 @@ pub fn sampled_values(payload: &[u8], out: &mut Vec<Finding>) {
 
 fn dcp_set_target(option: u8, sub: u8) -> Str {
     match (option, sub) {
-        (1, 2) => "IP 주소".into(),
+        (1, 2) => "IP Address".into(),
         (2, 2) => "Station Name".into(),
-        (5, 3) => "LED 점멸(Signal)".into(),
+        (5, 3) => "LED Signal".into(),
         (5, 4) => "Response Delay".into(),
-        (5, 6) => "공장 초기화(Reset to Factory)".into(),
+        (5, 6) => "Reset to Factory".into(),
         (o, s) => format!("Option {o}.{s}").into(),
     }
 }
@@ -152,8 +152,8 @@ pub fn profinet(payload: &[u8], out: &mut Vec<Finding>) {
         let joined = set_targets.iter().map(|t| t.as_ref()).collect::<Vec<_>>().join(", ");
         f.category = CONFIG;
         f.operation = format!("DCP Set: {}", if joined.is_empty() { "unknown" } else { &joined }).into();
-        let severity = if set_targets.iter().any(|t| t.contains("초기화")) { "critical" } else { "high" };
-        f.alert = Some((severity, format!("PROFINET DCP 설정 변경: {joined}").into()));
+        let severity = if set_targets.iter().any(|t| t.contains("Reset to Factory")) { "critical" } else { "high" };
+        f.alert = Some((severity, format!("PROFINET DCP configuration change: {joined}").into()));
         f.identity_of_dst = true;
     }
     out.push(f);

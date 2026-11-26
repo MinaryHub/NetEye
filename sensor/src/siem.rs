@@ -348,7 +348,7 @@ mod tests {
     fn sample() -> SiemEvent {
         SiemEvent {
             time: 1_700_000_000_123, class: "alert", signature: "NE-POLICY-CONTROL".into(),
-            name: "S7 PLC Stop 명령".into(), severity: "critical", alert_id: Some(7), count: Some(1),
+            name: "S7 PLC Stop Command".into(), severity: "critical", alert_id: Some(7), count: Some(1),
             source: "policy".into(), protocol: "S7comm".into(), operation: "PLC Stop".into(),
             category: "control".into(), src_ip: Some("10.0.0.40".into()), dst_ip: Some("10.0.0.11".into()),
             src_device: "Engineering workstation".into(), dst_device: "PLC (Siemens S7) Siemens 6ES7 315".into(),
@@ -360,7 +360,7 @@ mod tests {
     fn cef_layout_and_escaping() {
         let cef = to_cef(&sample());
         assert!(cef.starts_with("CEF:0|SMIC|NetEye|"), "{cef}");
-        assert!(cef.contains("|NE-POLICY-CONTROL|S7 PLC Stop 명령|10|rt=1700000000123 src=10.0.0.40 dst=10.0.0.11"));
+        assert!(cef.contains("|NE-POLICY-CONTROL|S7 PLC Stop Command|10|rt=1700000000123 src=10.0.0.40 dst=10.0.0.11"));
         assert!(cef.contains("app=S7comm act=PLC Stop cat=control cnt=1 externalId=7"));
         assert!(cef.contains(r#"cs5={"tag":"a\=b|c"}"#), "extension '=' escaped, '|' allowed: {cef}");
         let mut evil = sample();

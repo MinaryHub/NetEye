@@ -65,10 +65,10 @@ pub fn verify_dummy(password: &str) {
 
 pub fn check_password_policy(username: &str, password: &str) -> Result<(), &'static str> {
     if password.chars().count() < MIN_PASSWORD_LEN {
-        return Err("비밀번호는 10자 이상이어야 합니다");
+        return Err("Password must be at least 10 characters long");
     }
     if password.eq_ignore_ascii_case(username) {
-        return Err("비밀번호는 사용자 이름과 달라야 합니다");
+        return Err("Password must be different from the username");
     }
     Ok(())
 }

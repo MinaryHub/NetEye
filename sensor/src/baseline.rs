@@ -45,7 +45,7 @@ impl Item {
 
 /// Transport-level labels: a new conversation of this kind is low severity.
 pub fn is_generic(protocol: &str) -> bool {
-    matches!(protocol, "TCP" | "UDP" | "ICMP" | "ARP" | "IPv6" | "LLDP" | "802.3 LLC (STP 등)")
+    matches!(protocol, "TCP" | "UDP" | "ICMP" | "ARP" | "IPv6" | "LLDP" | "802.3 LLC (STP, etc.)")
         || protocol.starts_with("L2 ")
 }
 

@@ -145,7 +145,7 @@ pub struct ManualInfo {
 
 /// Distinct alerts kept (each one aggregates every repetition of the same event).
 const MAX_ALERTS: usize = if cfg!(test) { 300 } else { 50_000 };
-const ALERT_OVERFLOW_TITLE: &str = "경고 수 한도 도달 (이후 새 경고는 이 항목에 집계)";
+const ALERT_OVERFLOW_TITLE: &str = "Alert limit reached (new alerts aggregated here)";
 const OVERFLOW_RECENT: usize = 50;
 /// SIEM events per summary/overflow alert between two drains of the queue (the rest are batched).
 const FOLD_EVENTS_PER_KEY: u32 = 100;
@@ -196,12 +196,12 @@ impl ManualInfo {
             let keep_newlines = field == "notes";
             let cleaned: String = value.trim().chars().filter(|c| !c.is_control() || (keep_newlines && *c == '\n')).collect();
             if cleaned.chars().count() > max {
-                return Err(format!("{field}: 최대 {max}자"));
+                return Err(format!("{field}: max {max} characters"));
             }
             *value = cleaned;
         }
         if !CRITICALITY.contains(&self.criticality.as_str()) {
-            return Err("criticality: low, medium, high, critical 중 하나".into());
+            return Err("criticality: must be one of low, medium, high, critical".into());
         }
         Ok(self)
     }
@@ -288,7 +288,7 @@ fn port_hint(transport: Transport, port: u16) -> Option<Hint> {
 
 fn l2_label(ethertype: u16) -> String {
     if ethertype < 0x0600 {
-        return "802.3 LLC (STP 등)".into();
+        return "802.3 LLC (STP, etc.)".into();
     }
     match ethertype {
         0x86DD => "IPv6".into(),
@@ -549,7 +549,7 @@ impl Engine {
             if full && !tracked {
                 // The table is full: the address is not learned or stored, but a write to it is still
                 // reported (fail closed), and the operator is told that tracking hit its limit.
-                self.point_alert("high", "공정 포인트 추적 한도 도달", vec![("limit".into(), Value::from(MAX_POINTS))],
+                self.point_alert("high", "Process point tracking limit reached", vec![("limit".into(), Value::from(MAX_POINTS))],
                                  proto, operation, category, client, server, now);
                 if !v.measured && !learning {
                     self.new_point_alert(client, server, proto, operation, category, v.point.to_string(),
@@ -580,11 +580,11 @@ impl Engine {
             let (severity, title, details): (&'static str, String, Vec<(String, Value)>) = match (anomaly, v.measured) {
                 (PointAnomaly::Range { value, min, max }, measured) => (
                     if measured { "medium" } else { "high" },
-                    format!("{}: {name}", if measured { "측정값 범위 이탈" } else { "공정 값 범위 이탈" }),
+                    format!("{}: {name}", if measured { "Measured value out of range" } else { "Process value out of range" }),
                     vec![("value".into(), fmt(value)), ("learned_min".into(), fmt(min)), ("learned_max".into(), fmt(max))]),
                 (PointAnomaly::State { value, states }, measured) => (
                     if measured { "low" } else { "medium" },
-                    format!("{}: {name}", if measured { "측정 상태 미학습 값" } else { "학습되지 않은 상태 값" }),
+                    format!("{}: {name}", if measured { "Unlearned measured state" } else { "Unlearned state value" }),
                     vec![("value".into(), fmt(value)),
                          ("learned_values".into(), Value::Array(states.into_iter().map(fmt).collect()))]),
                 (PointAnomaly::NewPoint { value }, _) => {
@@ -625,11 +625,11 @@ impl Engine {
         if !force_summary && window.0 <= NEW_POINT_ALERTS && window.2 < NEW_POINT_ALERTS_EVER {
             window.2 += 1;
             let details = vec![("value".into(), value), ("point".into(), Value::from(name.clone()))];
-            self.point_alert("medium", &format!("학습되지 않은 주소에 쓰기: {name}"), details, proto, operation,
+            self.point_alert("medium", &format!("Write to unlearned address: {name}"), details, proto, operation,
                              category, client, server, now);
             return;
         }
-        let key = self.point_alert("high", "학습되지 않은 주소에 쓰기 (다수 주소)", vec![("value".into(), value)],
+        let key = self.point_alert("high", "Write to unlearned address (multiple addresses)", vec![("value".into(), value)],
                                    proto, operation, category, client, server, now);
         if let Some(alert) = self.alerts.get_mut(&key) {
             if !alert.details.iter().any(|(k, _)| k == "points") {
@@ -667,13 +667,13 @@ impl Engine {
     fn anomaly_alert(&mut self, key: LinkKey, anomaly: Anomaly, now: i64) {
         let proto = self.syms.get(key.proto).to_string();
         let (severity, title, details): (&'static str, String, Vec<(String, Value)>) = match anomaly {
-            Anomaly::Spike { observed, expected } => ("medium", format!("트래픽 급증: {proto}"), vec![
+            Anomaly::Spike { observed, expected } => ("medium", format!("Traffic spike: {proto}"), vec![
                 ("packets_per_minute".into(), observed.into()),
                 ("expected_per_minute".into(), ((expected * 10.0).round() / 10.0).into())]),
-            Anomaly::Interval { observed_ms, expected_ms } => ("medium", format!("폴링 주기 변화: {proto}"), vec![
+            Anomaly::Interval { observed_ms, expected_ms } => ("medium", format!("Polling interval changed: {proto}"), vec![
                 ("interval_ms".into(), observed_ms.round().into()),
                 ("expected_interval_ms".into(), expected_ms.round().into())]),
-            Anomaly::Silence { silent_ms, expected_ms } => ("high", format!("통신 중단: {proto}"), vec![
+            Anomaly::Silence { silent_ms, expected_ms } => ("high", format!("Communication stopped: {proto}"), vec![
                 ("silent_seconds".into(), (silent_ms / 1000).into()),
                 ("expected_interval_ms".into(), expected_ms.round().into())]),
         };
@@ -697,12 +697,12 @@ impl Engine {
         }
         let (x, y) = (self.syms.get(a).to_string(), self.syms.get(b).to_string());
         let sym = match kind {
-            0 => self.sym_fmt(format_args!("{x} 서버 동작 관측")),
-            1 => self.sym_fmt(format_args!("{x} 송신 동작 관측")),
-            2 => self.sym_fmt(format_args!("{x} {y} 명령 송신")),
-            3 => self.sym_fmt(format_args!("{x} 클라이언트 동작 관측")),
-            4 => self.sym_fmt(format_args!("{x} 식별 정보 응답")),
-            _ => self.sym_fmt(format_args!("{x} 서비스 응답 관측")),
+            0 => self.sym_fmt(format_args!("{x} server activity observed")),
+            1 => self.sym_fmt(format_args!("{x} transmit activity observed")),
+            2 => self.sym_fmt(format_args!("{x} {y} command sent")),
+            3 => self.sym_fmt(format_args!("{x} client activity observed")),
+            4 => self.sym_fmt(format_args!("{x} identification response")),
+            _ => self.sym_fmt(format_args!("{x} service response observed")),
         };
         self.evidence_cache.insert((kind, a, b), sym);
         sym
@@ -925,7 +925,7 @@ impl Engine {
                     let previous = std::mem::replace(&mut asset.identity[i], value.to_string());
                     changed = true;
                     if i == 2 && !previous.is_empty() {
-                        firmware_change = Some(format!("펌웨어 버전 변경: {previous} → {value}"));
+                        firmware_change = Some(format!("Firmware version changed: {previous} → {value}"));
                     }
                 }
             }
@@ -1086,13 +1086,13 @@ impl Engine {
         if let Some(service) = service {
             details.push(("service".into(), Value::from(service)));
         }
-        details.push(("direction".into(), Value::from(if key.inbound { "인터넷 → 내부" } else { "내부 → 인터넷" })));
+        details.push(("direction".into(), Value::from(if key.inbound { "Internet → Internal" } else { "Internal → Internet" })));
         if let Some(org) = self.org_of(key.external) {
             details.push(("organization".into(), Value::from(org.name)));
         }
         // The first EXTERNAL_ALERT_PEERS internet peers per internal host get their own alert; more
         // (a scan, a spray from many sources) are folded into one summary listing the peers.
-        let threat = self.syms.get(title).starts_with("위협 인텔리전스");
+        let threat = self.syms.get(title).starts_with("Communication with threat intelligence");
         if self.external_alert_peers.len() >= 100_000 {
             self.external_alert_peers.clear();
         }
@@ -1112,7 +1112,7 @@ impl Engine {
             self.alert(severity, title, proto, op, src, Some(dst), now, "", details, None);
             AlertKey { title, src, dst: Some(dst) }
         } else {
-            let summary_title = format!("{} (다수 주소)", self.syms.get(title));
+            let summary_title = format!("{} (multiple addresses)", self.syms.get(title));
             let summary = self.syms.intern(&summary_title);
             let internal = AssetKey::Ip(key.internal);
             let mut entry: serde_json::Map<String, Value> = details.iter().cloned().collect();
@@ -1153,22 +1153,22 @@ impl Engine {
     fn external_rules_new(&mut self, key: &ExtKey, now: i64) {
         let transport = if key.tcp { Transport::Tcp } else { Transport::Udp };
         if let Some(list) = self.blocklist.as_ref().and_then(|b| b.lookup(key.external)).map(str::to_string) {
-            self.external_alert("critical", "위협 인텔리전스 목록 주소와 통신", key,
+            self.external_alert("critical", "Communication with threat intelligence IP", key,
                                 vec![("threat_list".into(), Value::from(list))], now);
         }
         if let Some(protocol) = intel::industrial_service(transport, key.port) {
-            self.external_alert("critical", "산업 프로토콜의 인터넷 통신", key,
+            self.external_alert("critical", "Industrial protocol over the internet", key,
                                 vec![("protocol".into(), Value::from(protocol))], now);
         }
         if !key.inbound && self.is_ot_asset(key.internal) {
-            self.external_alert("high", "OT 장비의 인터넷 통신", key, Vec::new(), now);
+            self.external_alert("high", "OT device internet communication", key, Vec::new(), now);
         }
     }
 
     fn external_inbound_accepted(&mut self, key: &ExtKey, now: i64) {
         let transport = if key.tcp { Transport::Tcp } else { Transport::Udp };
         let severity = if intel::risky_service(transport, key.port) || self.is_ot_asset(key.internal) { "critical" } else { "high" };
-        self.external_alert(severity, "인터넷에서 내부 서비스로 접속", key, Vec::new(), now);
+        self.external_alert(severity, "Inbound internet access to internal service", key, Vec::new(), now);
     }
 
     /// Devices identified as OT only after their first internet conversation are caught here.
@@ -1182,7 +1182,7 @@ impl Engine {
             .map(|(k, _)| *k).collect();
         for key in pending {
             if self.is_ot_asset(key.internal) {
-                self.external_alert("high", "OT 장비의 인터넷 통신", &key, Vec::new(), now);
+                self.external_alert("high", "OT device internet communication", &key, Vec::new(), now);
                 if let Some(c) = self.external.get_mut(&key) {
                     c.ot_checked = true;
                 }
@@ -1215,7 +1215,7 @@ impl Engine {
             peers.dedup();
             let mut reasons: Vec<(u32, String)> = Vec::new();
             if let Some(list) = &threat {
-                reasons.push((100, format!("위협 인텔리전스 목록 ({list})")));
+                reasons.push((100, format!("Threat intelligence list ({list})")));
             }
             let mut services: Vec<ServiceView> = Vec::new();
             let (mut pout, mut pin, mut bout, mut bin, mut first, mut last) = (0, 0, 0, 0, i64::MAX, 0);
@@ -1224,18 +1224,18 @@ impl Engine {
                 let ics = intel::industrial_service(transport, k.port);
                 let name = ics.or_else(|| intel::internet_service(transport, k.port));
                 if let Some(p) = ics {
-                    reasons.push((90, format!("산업 프로토콜 {p} ({}/{})", k.port, if k.tcp { "TCP" } else { "UDP" })));
+                    reasons.push((90, format!("Industrial protocol {p} ({}/{})", k.port, if k.tcp { "TCP" } else { "UDP" })));
                 }
                 if k.inbound && c.accepted {
                     reasons.push((if intel::risky_service(transport, k.port) { 85 } else { 70 },
-                                  format!("인터넷에서 내부로 접속 허용 (포트 {})", k.port)));
+                                  format!("Inbound internet connection accepted (port {})", k.port)));
                 } else if k.inbound {
-                    reasons.push((20, format!("인터넷에서 접속 시도 (포트 {})", k.port)));
+                    reasons.push((20, format!("Inbound internet connection attempt (port {})", k.port)));
                 } else if name.is_none() {
-                    reasons.push((15, format!("비표준 포트 {}/{}", k.port, if k.tcp { "TCP" } else { "UDP" })));
+                    reasons.push((15, format!("Non-standard port {}/{}", k.port, if k.tcp { "TCP" } else { "UDP" })));
                 }
                 if !k.inbound && self.is_ot_asset(k.internal) {
-                    reasons.push((80, format!("OT 장비와 통신 ({})", decode::ip_string(k.internal))));
+                    reasons.push((80, format!("Communicating with OT device ({})", decode::ip_string(k.internal))));
                 }
                 if services.len() < 12 && !services.iter().any(|s| s.port == k.port && s.tcp == k.tcp && s.inbound == k.inbound) {
                     services.push(ServiceView { port: k.port, tcp: k.tcp, inbound: k.inbound, accepted: c.accepted,
@@ -1252,10 +1252,10 @@ impl Engine {
             // Judged only for conversations seen from their start: a session opened before capture
             // began may well have used a name the sensor never saw.
             if domains.is_empty() && !well_known && conns.iter().any(|(k, c)| !k.inbound && c.opened) {
-                reasons.push((15, "DNS·SNI 이름 없이 직접 접속".into()));
+                reasons.push((15, "Direct IP connection without DNS/SNI".into()));
             }
             if self.asn_db.is_some() && org.is_none() {
-                reasons.push((10, "조직 정보 없음".into()));
+                reasons.push((10, "No organization info".into()));
             }
             reasons.sort_by_key(|r| std::cmp::Reverse(r.0));
             reasons.dedup_by(|a, b| a.1 == b.1);
@@ -1373,7 +1373,7 @@ impl Engine {
                 AssetKey::Ip(ip) => decode::is_private_ip(ip),
                 AssetKey::Mac(_) => true,
             };
-            let title = self.syms.intern(if internal { "신규 자산 발견" } else { "신규 외부(인터넷) 주소 관측" });
+            let title = self.syms.intern(if internal { "New asset discovered" } else { "New external (internet) address observed" });
             let op = self.syms.intern("New asset");
             self.alert("medium", title, self.sym_empty, op, key, None, now, "", Vec::new(), Some(item));
         }
@@ -1631,7 +1631,7 @@ impl Engine {
             } else if !explicit_alert {
                 let proto = self.syms.get(key.proto).to_string();
                 let severity = if baseline::is_generic(&proto) { "low" } else { "high" };
-                let title = self.sym_fmt(format_args!("새로운 통신: {proto}"));
+                let title = self.sym_fmt(format_args!("New communication: {proto}"));
                 self.alert(severity, title, key.proto, op.unwrap_or(self.sym_empty), key.client, Some(key.server),
                            now, category, Vec::new(), Some(link_item));
             }
@@ -1646,7 +1646,7 @@ impl Engine {
             self.baseline.add(op_item);
         } else if !explicit_alert {
             let (proto, op_name) = (self.syms.get(key.proto).to_string(), self.syms.get(op).to_string());
-            let title = self.sym_fmt(format_args!("새로운 명령: {proto} {op_name}"));
+            let title = self.sym_fmt(format_args!("New command: {proto} {op_name}"));
             self.alert(baseline::op_severity(category), title, key.proto, op, key.client, Some(key.server), now,
                        category, Vec::new(), Some(op_item));
         }
@@ -1881,9 +1881,9 @@ impl Engine {
         let kev: Vec<&str> = solid.iter().filter(|v| v.kev).map(|v| v.id.as_str()).collect();
         let critical: Vec<&str> = solid.iter().filter(|v| v.cvss.unwrap_or(0.0) >= 9.0).map(|v| v.id.as_str()).collect();
         let alert = if !kev.is_empty() {
-            Some(("critical", "악용 중인 취약점(KEV) 보유 자산", kev.iter().take(5).copied().collect::<Vec<_>>().join(", ")))
+            Some(("critical", "Asset with actively exploited vulnerability (KEV)", kev.iter().take(5).copied().collect::<Vec<_>>().join(", ")))
         } else if solid.iter().any(|v| v.level == CONFIRMED && v.cvss.unwrap_or(0.0) >= 9.0) {
-            Some(("high", "치명적(CVSS 9+) 취약점 보유 자산", critical.join(", ")))
+            Some(("high", "Asset with critical vulnerability (CVSS 9+)", critical.join(", ")))
         } else {
             None
         };
@@ -2317,7 +2317,7 @@ impl Engine {
 
     /// An early build reported UDP between two temporary ports (calls, P2P) as inbound access.
     fn acknowledge_p2p_inbound_alerts(&mut self) {
-        let title = self.syms.intern("인터넷에서 내부 서비스로 접속");
+        let title = self.syms.intern("Inbound internet access to internal service");
         let stale: Vec<AlertKey> = self.alerts.iter().filter(|(k, a)| {
             k.title == title && !a.acknowledged && a.details.iter().any(|(name, v)| {
                 name == "port" && v.as_str().and_then(|p| p.strip_suffix("/UDP")).and_then(|n| n.parse::<u16>().ok())
@@ -2368,7 +2368,7 @@ impl Engine {
             return;
         }
         self.dirty_assets.extend(fixed.iter().copied());
-        let ot_title = self.syms.intern("OT 장비의 인터넷 통신");
+        let ot_title = self.syms.intern("OT device internet communication");
         let stale: Vec<AlertKey> = self.alerts.keys()
             .filter(|k| k.title == ot_title && fixed.contains(&k.src)).copied().collect();
         for key in stale {
@@ -2420,17 +2420,17 @@ impl Engine {
                 (None, "Firmware change") => "NE-FIRMWARE-CHANGE".to_string(),
                 (None, "Vulnerability") if title.contains("KEV") => "NE-VULN-KEV".to_string(),
                 (None, "Vulnerability") => "NE-VULN-CRITICAL".to_string(),
-                (None, _) if a.external && title.starts_with("위협 인텔리전스") => "NE-EXT-THREAT".to_string(),
-                (None, _) if a.external && title.starts_with("산업 프로토콜") => "NE-EXT-ICS".to_string(),
-                (None, _) if a.external && title.starts_with("OT 장비") => "NE-EXT-OT".to_string(),
+                (None, _) if a.external && title.starts_with("Communication with threat intelligence") => "NE-EXT-THREAT".to_string(),
+                (None, _) if a.external && title.starts_with("Industrial protocol") => "NE-EXT-ICS".to_string(),
+                (None, _) if a.external && title.starts_with("OT device") => "NE-EXT-OT".to_string(),
                 (None, _) if a.external => "NE-EXT-INBOUND".to_string(),
-                (None, _) if a.anomaly && title.starts_with("측정값 범위") => "NE-MEASURE-RANGE".to_string(),
-                (None, _) if a.anomaly && title.starts_with("측정 상태") => "NE-MEASURE-STATE".to_string(),
-                (None, _) if a.anomaly && title.starts_with("공정 값 범위") => "NE-PROCESS-RANGE".to_string(),
-                (None, _) if a.anomaly && title.starts_with("학습되지 않은 상태") => "NE-PROCESS-STATE".to_string(),
-                (None, _) if a.anomaly && title.starts_with("학습되지 않은 주소") => "NE-PROCESS-NEWPOINT".to_string(),
-                (None, _) if a.anomaly && title.starts_with("통신 중단") => "NE-ANOMALY-SILENCE".to_string(),
-                (None, _) if a.anomaly && title.starts_with("폴링 주기") => "NE-ANOMALY-INTERVAL".to_string(),
+                (None, _) if a.anomaly && title.starts_with("Measured value out of range") => "NE-MEASURE-RANGE".to_string(),
+                (None, _) if a.anomaly && title.starts_with("Unlearned measured state") => "NE-MEASURE-STATE".to_string(),
+                (None, _) if a.anomaly && title.starts_with("Process value out of range") => "NE-PROCESS-RANGE".to_string(),
+                (None, _) if a.anomaly && title.starts_with("Unlearned state value") => "NE-PROCESS-STATE".to_string(),
+                (None, _) if a.anomaly && title.starts_with("Write to unlearned address") => "NE-PROCESS-NEWPOINT".to_string(),
+                (None, _) if a.anomaly && title.starts_with("Communication stopped") => "NE-ANOMALY-SILENCE".to_string(),
+                (None, _) if a.anomaly && title.starts_with("Polling interval changed") => "NE-ANOMALY-INTERVAL".to_string(),
                 (None, _) if a.anomaly => "NE-ANOMALY-VOLUME".to_string(),
                 (None, _) if !a.category.is_empty() => format!("NE-POLICY-{}", a.category.to_ascii_uppercase()),
                 (None, _) => "NE-POLICY".to_string(),

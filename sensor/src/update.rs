@@ -258,10 +258,10 @@ impl UpdateManager {
             }
             let sum_bytes = http_get_bytes(sum_url, MAX_CHECKSUM_BYTES)?;
             let sum_text = String::from_utf8_lossy(&sum_bytes);
-            if let Some(expected) = find_sha256_entry(&sum_text, asset_name) {
-                if !expected.eq_ignore_ascii_case(&actual_sha) {
-                    return Err(format!("SHA-256 mismatch for {asset_name} (expected {expected}, got {actual_sha})."));
-                }
+            if let Some(expected) = find_sha256_entry(&sum_text, asset_name)
+                && !expected.eq_ignore_ascii_case(&actual_sha)
+            {
+                return Err(format!("SHA-256 mismatch for {asset_name} (expected {expected}, got {actual_sha})."));
             }
         }
 
@@ -330,15 +330,15 @@ impl UpdateManager {
 
         // Refresh frontend static files if writable.
         let new_frontend = stage.join("frontend");
-        if new_frontend.is_dir() && self.frontend_dir.is_dir() {
-            if let Ok(entries) = fs::read_dir(&new_frontend) {
-                for entry in entries.flatten() {
-                    let src = entry.path();
-                    if src.is_file()
-                        && let Some(name) = src.file_name() {
-                            let _ = fs::copy(&src, self.frontend_dir.join(name));
-                        }
-                }
+        if new_frontend.is_dir() && self.frontend_dir.is_dir()
+            && let Ok(entries) = fs::read_dir(&new_frontend)
+        {
+            for entry in entries.flatten() {
+                let src = entry.path();
+                if src.is_file()
+                    && let Some(name) = src.file_name() {
+                        let _ = fs::copy(&src, self.frontend_dir.join(name));
+                    }
             }
         }
 
@@ -511,9 +511,8 @@ fn extract_payload_tar_gz(targz: &[u8], dest: &Path) -> Result<(), String> {
     let mut dec = GzDecoder::new(targz);
     let mut header = [0u8; 512];
     loop {
-        match read_exact_or_eof(&mut dec, &mut header)? {
-            false => break,
-            true => {}
+        if !read_exact_or_eof(&mut dec, &mut header)? {
+            break;
         }
         if header.iter().all(|&b| b == 0) {
             break;
@@ -619,7 +618,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
     }
     msg.extend_from_slice(&bit_len.to_be_bytes());
 
-    for chunk in msg.chunks_exact(64) {
+    for chunk in msg.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([chunk[4 * i], chunk[4 * i + 1], chunk[4 * i + 2], chunk[4 * i + 3]]);
