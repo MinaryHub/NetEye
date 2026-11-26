@@ -475,7 +475,7 @@ def android():
     gradle = shutil.which("gradle")
     if not gradle:
         raise SystemExit("gradle not found on PATH")
-    run([gradle, "--no-daemon", f"-PneteyeVersion={ver}", "assembleRelease"], cwd=android_dir, env=env)
+    run([gradle, "--no-daemon", f"-PneteyeVersion={ver}", "assembleRelease", "bundleRelease"], cwd=android_dir, env=env)
 
     out_dir = android_dir / "app" / "build" / "outputs" / "apk" / "release"
     built_apk = next((p for p in sorted(out_dir.glob("*.apk"))), None)
@@ -484,6 +484,13 @@ def android():
     apk = DIST / f"NetEye-{ver}-android-arm64.apk"
     shutil.copy2(built_apk, apk)
     print(f"{apk}  {apk.stat().st_size / 1e6:.1f} MB")
+
+    aab_dir = android_dir / "app" / "build" / "outputs" / "bundle" / "release"
+    built_aab = next((p for p in sorted(aab_dir.glob("*.aab"))), None)
+    if built_aab:
+        aab = DIST / f"NetEye-{ver}-android-arm64.aab"
+        shutil.copy2(built_aab, aab)
+        print(f"{aab}  {aab.stat().st_size / 1e6:.1f} MB")
 
 
 def main():

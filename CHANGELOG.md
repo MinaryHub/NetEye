@@ -2,16 +2,19 @@
 
 All notable changes to NetEye will be documented in this file.
 
-## [Unreleased]
+## [0.1.2] - 2026-11-26
+### Added
+- **CSV / JSON Report Export**: One-click export dropdown (`Export ▾`) for Assets Inventory, Security Alerts, Vulnerabilities, External Comms (RFC-4180 CSV with formula-injection protection), and Full Snapshot (JSON).
+- **Enhanced `Scan LAN`**: Split options popover supporting custom CIDR subnet input, live scan progress percentage, and periodic Auto-Scan intervals (5 / 15 / 30 min).
+- **Android Play Store `.aab` Packaging & Release Signing**: Added `bundleRelease` (`.aab`) output and optional keystore secrets support in `.github/workflows/release.yml`.
+- **Open-Source & CI Essentials**: Apache License 2.0 (`LICENSE`), cross-platform CI workflow (`.github/workflows/ci.yml`), GitHub Issue form templates (`.github/ISSUE_TEMPLATE/`), `SECURITY.md`, `CHANGELOG.md`, and bilingual `README.md` (English) / `README.ko.md` (Korean).
+- Animated desktop and mobile walkthrough GIFs (`screenshots/neteye-demo.gif`, `screenshots/neteye-mobile-demo.gif`).
+
 ### Changed
 - Completed full English localization across Rust sensor alerts, OS fingerprinting, protocol dissectors, account/audit APIs, and CLI messages.
 - Migrated repository, auto-update default target, and support links to `MinaryHub/NetEye` and `MinaryHub/BangDB`.
 - Improved mobile topbar responsive layout on narrow screens so Support, Password, and Sign Out remain cleanly accessible.
-- Refreshed desktop, Android, and store screenshots and added animated walkthrough GIFs (`screenshots/neteye-demo.gif`, `screenshots/neteye-mobile-demo.gif`).
-
-### Added
-- GitHub Actions CI workflow (`.github/workflows/ci.yml`) for cross-platform Rust tests, Clippy, Python tool syntax checks, and Android Kotlin compilation.
-- GitHub Issue templates (`.github/ISSUE_TEMPLATE/`), `SECURITY.md`, and `CHANGELOG.md`.
+- Refreshed all desktop, Android, and store screenshots for `v0.1.2`.
 
 ## [0.1.1] - 2026-11-22
 ### Added

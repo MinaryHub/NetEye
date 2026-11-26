@@ -59,13 +59,64 @@
         </div>
         <div class="heading-actions">
           <span id="import-status" class="import-status"></span>
-          <button id="btn-discover" class="button ghost" type="button" data-min-role="operator" title="Discover devices on your local Wi-Fi / LAN subnet (no root required)">
-            Scan LAN
-          </button>
+          <div class="split-action" id="discover-menu" data-min-role="operator">
+            <button id="btn-discover" class="button ghost split-main" type="button" title="Discover devices on your local Wi-Fi / LAN subnet (no root required)">
+              Scan LAN
+            </button>
+            <button id="btn-discover-opts" class="button ghost split-caret" type="button" aria-expanded="false" aria-haspopup="dialog" title="Configure target subnet (CIDR) &amp; auto-scan interval">
+              ▾
+            </button>
+            <div id="discover-popover" class="action-popover discover-popover" hidden>
+              <label class="popover-field">
+                <span>Target Subnet (CIDR)</span>
+                <input id="discover-cidr" type="text" placeholder="Auto-detect local subnet" autocomplete="off" spellcheck="false">
+              </label>
+              <label class="popover-field">
+                <span>Periodic Auto-Scan</span>
+                <select id="discover-interval">
+                  <option value="0">Off (Manual only)</option>
+                  <option value="5">Every 5 minutes</option>
+                  <option value="15">Every 15 minutes</option>
+                  <option value="30">Every 30 minutes</option>
+                </select>
+              </label>
+              <div class="popover-actions">
+                <span id="discover-detected" class="popover-hint"></span>
+                <button id="btn-discover-run" class="button primary-inline" type="button">Scan Now</button>
+              </div>
+            </div>
+          </div>
           <label class="button" data-min-role="operator" title="Analyze a pcap or pcapng capture file">
             <input id="pcap-input" type="file" accept=".pcap,.pcapng,.cap" hidden>
             Analyze PCAP
           </label>
+          <div class="action-menu" id="export-menu">
+            <button id="btn-export" class="button ghost" type="button" aria-expanded="false" aria-haspopup="menu" title="Export inventory, alerts, vulnerabilities, or full snapshot">
+              Export ▾
+            </button>
+            <div id="export-dropdown" class="action-popover export-dropdown" role="menu" hidden>
+              <button type="button" role="menuitem" data-export="assets">
+                <strong>Assets Inventory (CSV)</strong>
+                <small>IPs, device roles, vendors, models, firmware &amp; risk</small>
+              </button>
+              <button type="button" role="menuitem" data-export="alerts">
+                <strong>Security Alerts (CSV)</strong>
+                <small>Policy, baseline, process-value &amp; external alerts</small>
+              </button>
+              <button type="button" role="menuitem" data-export="vulns">
+                <strong>Vulnerabilities (CSV)</strong>
+                <small>Matched CISA ICS (CSAF) &amp; KEV advisories</small>
+              </button>
+              <button type="button" role="menuitem" data-export="external">
+                <strong>External Comms (CSV)</strong>
+                <small>Public IPs, ASN organizations, domains &amp; risk reasons</small>
+              </button>
+              <button type="button" role="menuitem" data-export="json">
+                <strong>Full Snapshot (JSON)</strong>
+                <small>Complete live sensor state for archival or tooling</small>
+              </button>
+            </div>
+          </div>
           <div class="updated-label"><span class="pulse"></span> Live Updates</div>
         </div>
       </section>

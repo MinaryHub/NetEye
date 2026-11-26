@@ -219,7 +219,8 @@ function renderImport(state, discover) {
     emptyBtn.textContent = scanning ? "Scanning Local Wi-Fi / LAN…" : "Scan Local Wi-Fi / LAN";
   }
   if (scanning) {
-    el.textContent = `Scanning ${discover.cidr || "LAN"}… ${discover.done}/${discover.total} hosts · ${discover.found} found`;
+    const pct = discover.total > 0 ? Math.min(100, Math.round((discover.done / discover.total) * 100)) : 0;
+    el.textContent = `Scanning ${discover.cidr || "LAN"}… ${pct}% (${discover.done}/${discover.total} hosts · ${discover.found} found)`;
     el.className = "import-status running";
   } else if (state.running) {
     el.textContent = `Analyzing ${state.file}… ${state.frames.toLocaleString()} frames`;
@@ -667,16 +668,47 @@ document.getElementById("pcap-input").addEventListener("change", async (event) =
   }
 });
 
-async function triggerLanScan() {
+const discoverPopover = document.getElementById("discover-popover");
+const discoverOptsBtn = document.getElementById("btn-discover-opts");
+const discoverCidrInput = document.getElementById("discover-cidr");
+const discoverIntervalSel = document.getElementById("discover-interval");
+const discoverDetectedEl = document.getElementById("discover-detected");
+let autoScanTimer = null;
+
+function closeDiscoverPopover() {
+  if (!discoverPopover) return;
+  discoverPopover.hidden = true;
+  discoverOptsBtn?.setAttribute("aria-expanded", "false");
+}
+
+async function refreshDiscoverInfo() {
+  try {
+    const res = await api("/api/discover");
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data.detected_cidr && discoverDetectedEl) {
+      discoverDetectedEl.textContent = `Detected: ${data.detected_cidr}`;
+      if (discoverCidrInput && !discoverCidrInput.value) {
+        discoverCidrInput.placeholder = `Auto (${data.detected_cidr})`;
+      }
+    }
+  } catch {}
+}
+
+async function triggerLanScan(explicitCidr) {
   const status = document.getElementById("import-status");
+  const cidr = typeof explicitCidr === "string"
+    ? explicitCidr.trim()
+    : (discoverCidrInput?.value || "").trim();
   delete status.dataset.lastImport;
-  status.textContent = "Starting local Wi-Fi / LAN scan…";
+  status.textContent = cidr ? `Starting scan on ${cidr}…` : "Starting local Wi-Fi / LAN scan…";
   status.className = "import-status running";
   try {
+    const payload = cidr ? { cidr } : {};
     const response = await api("/api/discover", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
+      body: JSON.stringify(payload),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -691,8 +723,186 @@ async function triggerLanScan() {
     status.className = "import-status error";
   }
 }
-document.getElementById("btn-discover")?.addEventListener("click", triggerLanScan);
-document.getElementById("btn-empty-discover")?.addEventListener("click", triggerLanScan);
+
+function applyAutoScanInterval(mins) {
+  if (autoScanTimer) {
+    clearInterval(autoScanTimer);
+    autoScanTimer = null;
+  }
+  const n = Number(mins) || 0;
+  try { localStorage.setItem("neteye_autoscan_mins", String(n)); } catch {}
+  if (n > 0 && can("operator")) {
+    autoScanTimer = setInterval(() => {
+      if (!latestSnapshot.discover?.running) {
+        triggerLanScan();
+      }
+    }, n * 60 * 1000);
+  }
+}
+
+function initAutoScan() {
+  let savedCidr = "";
+  let savedMins = "0";
+  try {
+    savedCidr = localStorage.getItem("neteye_discover_cidr") || "";
+    savedMins = localStorage.getItem("neteye_autoscan_mins") || "0";
+  } catch {}
+  if (discoverCidrInput && savedCidr) discoverCidrInput.value = savedCidr;
+  if (discoverIntervalSel) discoverIntervalSel.value = savedMins;
+  applyAutoScanInterval(savedMins);
+}
+
+discoverCidrInput?.addEventListener("change", () => {
+  try { localStorage.setItem("neteye_discover_cidr", discoverCidrInput.value.trim()); } catch {}
+});
+discoverIntervalSel?.addEventListener("change", () => applyAutoScanInterval(discoverIntervalSel.value));
+discoverOptsBtn?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  closeExportMenu();
+  const next = !discoverPopover.hidden;
+  discoverPopover.hidden = next;
+  discoverOptsBtn.setAttribute("aria-expanded", String(!next));
+  if (!next) refreshDiscoverInfo();
+});
+document.getElementById("btn-discover-run")?.addEventListener("click", () => {
+  try { localStorage.setItem("neteye_discover_cidr", (discoverCidrInput?.value || "").trim()); } catch {}
+  closeDiscoverPopover();
+  triggerLanScan();
+});
+document.getElementById("btn-discover")?.addEventListener("click", () => triggerLanScan());
+document.getElementById("btn-empty-discover")?.addEventListener("click", () => triggerLanScan(""));
+
+// ------------------------------------------------------------ CSV / JSON report exports
+const exportBtn = document.getElementById("btn-export");
+const exportDropdown = document.getElementById("export-dropdown");
+
+function closeExportMenu() {
+  if (!exportDropdown) return;
+  exportDropdown.hidden = true;
+  exportBtn?.setAttribute("aria-expanded", "false");
+}
+
+function csvCell(v) {
+  let s = String(v ?? "").replace(/\r?\n/g, " ");
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function toCsv(headers, rows) {
+  return [headers.map(csvCell).join(","), ...rows.map((r) => r.map(csvCell).join(","))].join("\r\n") + "\r\n";
+}
+
+function downloadFile(filename, content, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function exportStamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
+}
+
+function exportReport(kind) {
+  const snap = latestSnapshot || {};
+  const stamp = exportStamp();
+  if (kind === "json") {
+    downloadFile(`neteye-snapshot-${stamp}.json`, JSON.stringify(snap, null, 2), "application/json;charset=utf-8");
+    return;
+  }
+  if (kind === "assets") {
+    const headers = [
+      "ID", "Label", "Display Name", "Hostname", "Device Type", "Vendor", "Model", "Firmware",
+      "OS", "MACs", "Protocols", "Roles", "Risk Score", "Risk Level", "Vulnerabilities",
+      "Packets", "Bytes", "First Seen", "Last Seen", "Location", "Owner", "Criticality",
+    ];
+    const rows = (snap.assets || []).map((a) => [
+      a.id, a.label, displayName(a), a.hostname || "", a.device_type || "", a.vendor || "",
+      a.model || "", a.firmware || "", a.os || "", (a.macs || []).join("; "),
+      (a.protocols || []).join("; "), (a.roles || []).join("; "), a.risk ?? 0, a.risk_level || "",
+      (a.vulns || []).length, a.packets ?? 0, a.bytes ?? 0, a.first_seen || "", a.last_seen || "",
+      a.manual?.location || "", a.manual?.owner || "", a.manual?.criticality || "",
+    ]);
+    downloadFile(`neteye-assets-${stamp}.csv`, toCsv(headers, rows), "text/csv;charset=utf-8");
+    return;
+  }
+  if (kind === "alerts") {
+    const headers = [
+      "ID", "Severity", "Source", "Title", "Source Asset", "Destination Asset",
+      "Protocol", "Operation", "Category", "Count", "Acknowledged", "First Seen", "Last Seen",
+    ];
+    const rows = (snap.alerts || []).map((a) => [
+      a.id, a.severity, a.source || "policy", a.title, a.src || "", a.dst || "",
+      a.protocol || "", a.operation || "", a.category || "", a.count ?? 1,
+      a.acknowledged ? "yes" : "no", a.first_seen || "", a.last_seen || "",
+    ]);
+    downloadFile(`neteye-alerts-${stamp}.csv`, toCsv(headers, rows), "text/csv;charset=utf-8");
+    return;
+  }
+  if (kind === "vulns") {
+    const headers = [
+      "Asset", "Vendor", "Model", "Firmware", "Advisory", "Title", "CVEs",
+      "Match Level", "CVSS", "CISA KEV", "Risk Score", "Affected Versions", "Remediation",
+    ];
+    const rows = [];
+    for (const a of (snap.assets || [])) {
+      for (const v of (a.vulns || [])) {
+        rows.push([
+          a.label, a.vendor || "", a.model || "", a.firmware || "", v.id, v.title || "",
+          (v.cves || []).join("; "), LEVEL_LABEL[v.level] || v.level || "",
+          v.cvss ?? "", v.kev ? "yes" : "no", v.score ?? "", v.affected || "", v.remediation || "",
+        ]);
+      }
+    }
+    downloadFile(`neteye-vulnerabilities-${stamp}.csv`, toCsv(headers, rows), "text/csv;charset=utf-8");
+    return;
+  }
+  if (kind === "external") {
+    const headers = [
+      "External IP", "ASN", "Organization", "Country", "Domains", "Threat List",
+      "Risk Score", "Reasons", "Internal Peers", "Services", "Packets Out", "Packets In", "Last Seen",
+    ];
+    const rows = (snap.external || []).map((e) => [
+      e.ip, e.org?.asn ? `AS${e.org.asn}` : "", e.org?.name || "", e.org?.country || "",
+      (e.domains || []).join("; "), e.threat || "", e.score ?? 0, (e.reasons || []).join("; "),
+      (e.peers || []).join("; "),
+      (e.services || []).map((s) => `${s.inbound ? "IN " : ""}${s.port}/${s.tcp ? "TCP" : "UDP"}${s.name ? ` (${s.name})` : ""}`).join("; "),
+      e.packets_out ?? 0, e.packets_in ?? 0, e.last_seen || "",
+    ]);
+    downloadFile(`neteye-external-${stamp}.csv`, toCsv(headers, rows), "text/csv;charset=utf-8");
+  }
+}
+
+exportBtn?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  closeDiscoverPopover();
+  const next = !exportDropdown.hidden;
+  exportDropdown.hidden = next;
+  exportBtn.setAttribute("aria-expanded", String(!next));
+});
+exportDropdown?.addEventListener("click", (event) => {
+  const item = event.target.closest("button[data-export]");
+  if (!item) return;
+  exportReport(item.dataset.export);
+  closeExportMenu();
+});
+document.addEventListener("click", (event) => {
+  if (!event.target.closest("#discover-menu")) closeDiscoverPopover();
+  if (!event.target.closest("#export-menu")) closeExportMenu();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    closeDiscoverPopover();
+    closeExportMenu();
+  }
+});
 
 async function loadSnapshot() {
   const response = await api("/api/snapshot");
@@ -1120,6 +1330,7 @@ async function start() {
   }
   document.body.dataset.role = currentUser.role;
   document.getElementById("user-badge").textContent = `${currentUser.username} · ${ROLE_LABEL[currentUser.role]}`;
+  initAutoScan();
   loadVersion().catch(() => {});
   await loadSnapshot().catch((error) => {
     document.getElementById("capture-interface").textContent = `Server connection error: ${error.message}`;

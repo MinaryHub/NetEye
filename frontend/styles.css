@@ -565,3 +565,38 @@ body[data-role="operator"] [data-min-role="admin"] { display: none !important; }
 .login-links a:hover, .footer-links a:hover { color: var(--cyan); text-decoration: underline; }
 .footer-links { display: inline-flex; gap: 8px; align-items: center; }
 
+/* --- split Scan LAN options & Export dropdown --- */
+.split-action, .action-menu { position: relative; display: inline-flex; align-items: stretch; }
+.split-main { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.split-caret {
+  border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0;
+  padding: 0 9px; min-width: 28px;
+}
+.action-popover {
+  position: absolute; right: 0; top: calc(100% + 8px); z-index: 45;
+  padding: 8px; border: 1px solid var(--border); border-radius: 10px;
+  background: #101a2a; box-shadow: 0 14px 32px rgba(0, 0, 0, .5);
+  display: grid; gap: 6px;
+}
+.action-popover[hidden] { display: none; }
+.discover-popover { width: 272px; padding: 12px; gap: 10px; }
+.popover-field { display: grid; gap: 5px; font-size: 11px; color: var(--muted); }
+.popover-field input, .popover-field select {
+  width: 100%; padding: 7px 9px; border: 1px solid var(--border); border-radius: 7px;
+  background: rgba(11, 18, 32, .8); color: var(--text); font-size: 12px;
+}
+.popover-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 2px; }
+.popover-hint { font-size: 10px; color: var(--subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.export-dropdown { min-width: 248px; }
+.export-dropdown button {
+  display: grid; gap: 2px; width: 100%; padding: 8px 10px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--text); text-align: left; cursor: pointer;
+}
+.export-dropdown button:hover { background: rgba(69, 214, 203, .1); }
+.export-dropdown strong { font-size: 12px; font-weight: 600; color: var(--text); }
+.export-dropdown small { font-size: 10px; color: var(--muted); }
+@media (max-width: 680px) {
+  .discover-popover, .export-dropdown { left: 0; right: auto; }
+}
+
+

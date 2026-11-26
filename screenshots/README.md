@@ -1,6 +1,6 @@
 # NetEye App Store Screenshots, Graphics & Animated Demos
 
-Captured from a live NetEye v0.1.1 sensor running with BangDB, offline CISA CSAF/KEV vulnerability matching, IP2ASN attribution, non-root `Scan LAN` discovery, and realistic OT/ICS plant traffic (Siemens S7comm, Rockwell EtherNet/IP·CIP, Schneider Modbus/UMAS, IEC 60870-5-104, DNP3, IEC 61850 GOOSE, PROFINET DCP, OPC UA, and external internet traffic).
+Captured from a live NetEye v0.1.2 sensor running with BangDB, offline CISA CSAF/KEV vulnerability matching, IP2ASN attribution, non-root `Scan LAN` discovery (with custom CIDR & auto-scan), CSV/JSON exports, and realistic OT/ICS plant traffic (Siemens S7comm, Rockwell EtherNet/IP·CIP, Schneider Modbus/UMAS, IEC 60870-5-104, DNP3, IEC 61850 GOOSE, PROFINET DCP, OPC UA, and external internet traffic).
 
 ## Animated GIF Walkthroughs (`screenshots/`)
 
@@ -16,7 +16,7 @@ For Microsoft Store, macOS, GitHub README, and Google Play 10-inch Tablet listin
 
 | File | Screen |
 |---|---|
-| `desktop/01-topology-subnet.png` | Main dashboard (`v0.1.1`, `Scan LAN`) & real-time subnet topology map |
+| `desktop/01-topology-subnet.png` | Main dashboard (`v0.1.2`, `Scan LAN`, `Export`) & real-time subnet topology map |
 | `desktop/02-topology-purdue.png` | Purdue Model (L0–L5) layout & Siemens S7-300 PLC asset detail |
 | `desktop/03-alerts-baseline.png` | Security alerts (policy, baseline, process-value & external alerts) |
 | `desktop/04-vulnerabilities.png` | Offline CISA ICS (CSAF) & KEV vulnerability matching |

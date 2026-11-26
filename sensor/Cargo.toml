@@ -1,7 +1,10 @@
 [package]
 name = "neteye"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
+license = "Apache-2.0"
+description = "Passive OT/ICS network security monitor with industrial protocol DPI, Purdue topology, and offline CISA CSAF/KEV matching"
+repository = "https://github.com/MinaryHub/NetEye"
 
 [dependencies]
 argon2 = "0.6.0"
