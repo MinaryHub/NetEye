@@ -2,6 +2,11 @@
 
 All notable changes to NetEye will be documented in this file.
 
+## [0.1.5] - 2026-12-11
+### Added
+- **Standalone Desktop App Window (`neteye-app`)**: Added a dedicated GUI-subsystem desktop launcher (`neteye-app.exe` on Windows, `/Applications/NetEye.app` on macOS, `neteye-app` on Linux) that launches NetEye in a frameless standalone app window (no browser tabs or URL bar, dedicated app icon, dark `#0b1220` titlebar, isolated profile, and zero console flash on Windows) using Microsoft Edge / Chrome / Brave `--app=` mode with automatic browser fallback.
+- **Desktop & Web App Branding Icons**: Bundled multi-resolution `neteye.ico` (Windows Desktop/Start Menu shortcuts and Add/Remove Programs icon), `NetEye.icns` (macOS `/Applications/NetEye.app`), and PWA metadata (`/manifest.json`, `/favicon.ico`, `/assets/icon-192.png`, `/assets/icon-512.png`).
+
 ## [0.1.4] - 2026-12-11
 ### Fixed
 - **Windows Antivirus (`LNK/Autorun.Gen`) False Positive**: Replaced all `powershell.exe -WindowStyle Hidden` `.lnk` shortcuts in `Package.wxs` with native `neteye.exe` subcommands (`neteye open`, `neteye open-password`, `neteye open-config`) using Win32 `ShellExecuteW`, eliminating false-positive blocking by AhnLab V3 and other endpoint AV engines.

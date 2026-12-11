@@ -349,6 +349,7 @@ pub fn required_access(method: &Method, path: &str) -> Access {
     let post = *method == Method::POST;
     match path {
         "/login.html" => Access::Public,
+        "/manifest.json" | "/favicon.ico" if get => Access::Public,
         p if p.starts_with("/assets/") && get => Access::Public,
         "/api/login" if post => Access::Public,
         "/" if get => Access::Page,
@@ -476,6 +477,9 @@ mod tests {
     #[test]
     fn route_policy_is_deny_by_default() {
         assert_eq!(required_access(&Method::GET, "/assets/app.js"), Access::Public);
+        assert_eq!(required_access(&Method::GET, "/manifest.json"), Access::Public);
+        assert_eq!(required_access(&Method::GET, "/favicon.ico"), Access::Public);
+        assert_eq!(required_access(&Method::POST, "/manifest.json"), Access::Role(Role::Admin));
         assert_eq!(required_access(&Method::POST, "/api/login"), Access::Public);
         assert_eq!(required_access(&Method::GET, "/"), Access::Page);
         assert_eq!(required_access(&Method::GET, "/ws"), Access::Role(Role::Viewer));

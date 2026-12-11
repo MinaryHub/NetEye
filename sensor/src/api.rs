@@ -120,6 +120,8 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route_service("/", ServeFile::new(frontend.join("index.html")))
         .route_service("/login.html", ServeFile::new(frontend.join("login.html")))
+        .route_service("/manifest.json", ServeFile::new(frontend.join("manifest.json")))
+        .route_service("/favicon.ico", ServeFile::new(frontend.join("icon-192.png")))
         .nest_service("/assets", ServeDir::new(frontend))
         .route("/api/snapshot", get(snapshot))
         .route("/api/alerts", get(alerts))

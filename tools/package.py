@@ -122,11 +122,13 @@ def bangdb(goos: str, goarch: str = "amd64") -> Path:
 def windows():
     ver = version()
     rustflags = f"{os.environ.get('RUSTFLAGS', '')} -C target-feature=+crt-static".strip()
-    run(["cargo", "build", "--release"], cwd=ROOT / "sensor", env={**os.environ, "RUSTFLAGS": rustflags})
+    run(["cargo", "build", "--release", "--bins"], cwd=ROOT / "sensor", env={**os.environ, "RUSTFLAGS": rustflags})
     stage = DIST / "windows" / "stage"
     shutil.rmtree(stage, ignore_errors=True)
     (stage / "data").mkdir(parents=True)
     shutil.copy2(ROOT / "sensor" / "target" / "release" / "neteye.exe", stage)
+    shutil.copy2(ROOT / "sensor" / "target" / "release" / "neteye-app.exe", stage)
+    shutil.copy2(PKG / "windows" / "neteye.ico", stage / "neteye.ico")
     shutil.copy2(bangdb("windows", "amd64"), stage / "bangdb.exe")
     winsw = download(WINSW_URL, CACHE / "WinSW-x64-2.12.0.exe", sha256=WINSW_SHA256)
     shutil.copy2(winsw, stage / "neteye-service.exe")
@@ -173,10 +175,21 @@ def lf(path: Path) -> bytes:
     return path.read_bytes().replace(b"\r\n", b"\n")
 
 
+TEXT_EXTS = {".html", ".css", ".js", ".json", ".svg", ".txt", ".md", ".xml", ".conf", ".sh"}
+
+
+def frontend_bytes(path: Path) -> bytes:
+    return lf(path) if path.suffix.lower() in TEXT_EXTS else path.read_bytes()
+
+
 # ------------------------------------------------------------------ Linux
-def linux_files(neteye: Path, bangdb_bin: Path) -> list[tuple[str, bytes, int]]:
+def linux_files(neteye: Path, neteye_app: Path, bangdb_bin: Path) -> list[tuple[str, bytes, int]]:
     """(relative path in the payload, content, mode)."""
-    out = [("neteye", neteye.read_bytes(), 0o755), ("bangdb", bangdb_bin.read_bytes(), 0o755)]
+    out = [
+        ("neteye", neteye.read_bytes(), 0o755),
+        ("neteye-app", neteye_app.read_bytes(), 0o755),
+        ("bangdb", bangdb_bin.read_bytes(), 0o755),
+    ]
     for name in ("update-intel.sh", "uninstall.sh", "setup-common.sh"):
         out.append((name, lf(PKG / "linux" / name), 0o755 if name != "setup-common.sh" else 0o644))
     out.append(("neteye.service", lf(PKG / "linux" / "neteye.service"), 0o644))
@@ -185,7 +198,7 @@ def linux_files(neteye: Path, bangdb_bin: Path) -> list[tuple[str, bytes, int]]:
     out.append(("THIRD-PARTY.txt", lf(PKG / "THIRD-PARTY.txt"), 0o644))
     for f in sorted((ROOT / "frontend").rglob("*")):
         if f.is_file():
-            out.append((f"frontend/{f.relative_to(ROOT / 'frontend').as_posix()}", lf(f), 0o644))
+            out.append((f"frontend/{f.relative_to(ROOT / 'frontend').as_posix()}", frontend_bytes(f), 0o644))
     for name, path in data_files().items():
         out.append((f"data/{name}", path.read_bytes(), 0o644))
     return out
@@ -283,15 +296,16 @@ def linux():
 
     if shutil.which("cargo-zigbuild") and zig_bin:
         # glibc 2.17 baseline: runs on RHEL/CentOS 7+, Ubuntu 14.04+, Debian 8+.
-        run(["cargo", "zigbuild", "--release", "--target", f"{target}.2.17"], cwd=ROOT / "sensor", env=env)
+        run(["cargo", "zigbuild", "--release", "--bins", "--target", f"{target}.2.17"], cwd=ROOT / "sensor", env=env)
     elif sys.platform.startswith("linux") and platform.machine() in ("x86_64", "AMD64"):
         print("note: cargo-zigbuild/zig not found; building natively against host glibc", file=sys.stderr)
-        run(["cargo", "build", "--release", "--target", target], cwd=ROOT / "sensor", env=env)
+        run(["cargo", "build", "--release", "--bins", "--target", target], cwd=ROOT / "sensor", env=env)
     else:
         raise SystemExit("Linux cross-build requires cargo-zigbuild and zig (pip install ziglang)")
 
     neteye = ROOT / "sensor" / "target" / target / "release" / "neteye"
-    files = linux_files(neteye, bangdb("linux", "amd64"))
+    neteye_app = ROOT / "sensor" / "target" / target / "release" / "neteye-app"
+    files = linux_files(neteye, neteye_app, bangdb("linux", "amd64"))
     deb = DIST / f"neteye_{ver}_amd64.deb"
     tgz = DIST / f"neteye-{ver}-linux-x86_64.tar.gz"
     build_deb(ver, files, deb)
@@ -308,7 +322,7 @@ def macos():
     targets = ("aarch64-apple-darwin", "x86_64-apple-darwin")
     for t in targets:
         run(["rustup", "target", "add", t])
-        run(["cargo", "build", "--release", "--target", t], cwd=ROOT / "sensor")
+        run(["cargo", "build", "--release", "--bins", "--target", t], cwd=ROOT / "sensor")
 
     stage = DIST / "macos"
     shutil.rmtree(stage, ignore_errors=True)
@@ -316,8 +330,10 @@ def macos():
     app_dir = root_dir / "Library" / "NetEye"
     defaults_dir = app_dir / "defaults"
     daemons_dir = root_dir / "Library" / "LaunchDaemons"
+    bundle_macos = root_dir / "Applications" / "NetEye.app" / "Contents" / "MacOS"
+    bundle_res = root_dir / "Applications" / "NetEye.app" / "Contents" / "Resources"
     scripts_dir = stage / "scripts"
-    for d in (app_dir, defaults_dir, daemons_dir, scripts_dir):
+    for d in (app_dir, defaults_dir, daemons_dir, bundle_macos, bundle_res, scripts_dir):
         d.mkdir(parents=True, exist_ok=True)
 
     # Combine Apple Silicon (arm64) + Intel (x86_64) into universal binaries.
@@ -327,6 +343,38 @@ def macos():
          ROOT / "sensor" / "target" / targets[1] / "release" / "neteye",
          "-output", universal_neteye])
     universal_neteye.chmod(0o755)
+
+    universal_app = app_dir / "neteye-app"
+    run(["lipo", "-create",
+         ROOT / "sensor" / "target" / targets[0] / "release" / "neteye-app",
+         ROOT / "sensor" / "target" / targets[1] / "release" / "neteye-app",
+         "-output", universal_app])
+    universal_app.chmod(0o755)
+
+    # Create /Applications/NetEye.app desktop launcher bundle.
+    shutil.copy2(universal_app, bundle_macos / "NetEye")
+    (bundle_macos / "NetEye").chmod(0o755)
+    shutil.copy2(PKG / "macos" / "NetEye.icns", bundle_res / "NetEye.icns")
+    (bundle_macos.parent / "Info.plist").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+        '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+        '<plist version="1.0">\n'
+        '<dict>\n'
+        '  <key>CFBundleName</key><string>NetEye</string>\n'
+        '  <key>CFBundleDisplayName</key><string>NetEye</string>\n'
+        '  <key>CFBundleIdentifier</key><string>com.minaryhub.neteye.app</string>\n'
+        f'  <key>CFBundleVersion</key><string>{ver}</string>\n'
+        f'  <key>CFBundleShortVersionString</key><string>{ver}</string>\n'
+        '  <key>CFBundleExecutable</key><string>NetEye</string>\n'
+        '  <key>CFBundleIconFile</key><string>NetEye</string>\n'
+        '  <key>CFBundlePackageType</key><string>APPL</string>\n'
+        '  <key>LSMinimumSystemVersion</key><string>12.0</string>\n'
+        '  <key>NSHighResolutionCapable</key><true/>\n'
+        '</dict>\n'
+        '</plist>\n',
+        encoding="utf-8",
+    )
 
     universal_bangdb = app_dir / "bangdb"
     run(["lipo", "-create",
@@ -374,6 +422,7 @@ def macos():
             tar_add(tar, f"{top}/scripts/{script}", lf(PKG / "macos" / "scripts" / script), 0o755)
         tar_dir(tar, f"{top}/payload")
         tar_add(tar, f"{top}/payload/neteye", universal_neteye.read_bytes(), 0o755)
+        tar_add(tar, f"{top}/payload/neteye-app", universal_app.read_bytes(), 0o755)
         tar_add(tar, f"{top}/payload/bangdb", universal_bangdb.read_bytes(), 0o755)
         for name in ("update-intel.sh", "uninstall.sh"):
             tar_add(tar, f"{top}/payload/{name}", lf(PKG / "macos" / name), 0o755)
@@ -385,7 +434,7 @@ def macos():
         for f in sorted((ROOT / "frontend").rglob("*")):
             if f.is_file():
                 rel = f.relative_to(ROOT / "frontend").as_posix()
-                tar_add(tar, f"{top}/payload/frontend/{rel}", lf(f), 0o644)
+                tar_add(tar, f"{top}/payload/frontend/{rel}", frontend_bytes(f), 0o644)
         tar_dir(tar, f"{top}/payload/data")
         for name, path in data_files().items():
             tar_add(tar, f"{top}/payload/data/{name}", path.read_bytes(), 0o644)
@@ -445,7 +494,7 @@ def android():
         "CC_aarch64_linux_android": str(linker),
         "AR_aarch64_linux_android": str(ar),
     }
-    run(["cargo", "build", "--release", "--target", target], cwd=ROOT / "sensor", env=env)
+    run(["cargo", "build", "--release", "--bin", "neteye", "--target", target], cwd=ROOT / "sensor", env=env)
     neteye_bin = ROOT / "sensor" / "target" / target / "release" / "neteye"
     # Static pure-Go ARM64 Linux ELF runs directly on Android ARM64 kernels without glibc.
     bangdb_bin = bangdb("linux", "arm64")

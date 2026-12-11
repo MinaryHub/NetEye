@@ -8,7 +8,7 @@ PURGE=0
 
 launchctl bootout system/com.neteye.sensor 2>/dev/null || true
 rm -f /Library/LaunchDaemons/com.neteye.sensor.plist
-rm -rf /Library/NetEye
+rm -rf /Library/NetEye /Applications/NetEye.app
 
 if [ "$PURGE" -eq 1 ]; then
     rm -rf "/Library/Application Support/NetEye" /Library/Logs/NetEye

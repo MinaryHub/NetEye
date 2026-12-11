@@ -769,7 +769,19 @@ fn open_in_browser(url: &str) -> Result<(), String> {
     }
 }
 
+fn sibling_app_launcher() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let name = if cfg!(windows) { "neteye-app.exe" } else { "neteye-app" };
+    let cand = exe.parent()?.join(name);
+    cand.is_file().then_some(cand)
+}
+
 fn cmd_open() -> Result<(), String> {
+    if let Some(launcher) = sibling_app_launcher()
+        && std::process::Command::new(&launcher).arg("open").spawn().is_ok()
+    {
+        return Ok(());
+    }
     let config = Config::from_env();
     let url_file = active_url_path(&config);
     #[cfg_attr(not(windows), allow(unused_mut))]
