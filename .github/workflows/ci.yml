@@ -41,13 +41,15 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libpcap-dev
 
       - name: Build pinned BangDB binary for storage tests
-        run: python tools/build_bangdb.py
+        run: python tools/build_bangdb.py --out sensor/target/debug
 
       - name: Run cargo test
         shell: bash
         run: |
           BIN="${PWD}/sensor/target/debug/bangdb"
-          if [ "${RUNNER_OS}" = "Windows" ]; then BIN="${BIN}.exe"; fi
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            BIN="$(cygpath -w "${BIN}.exe")"
+          fi
           NETEYE_BANGDB_BIN="${BIN}" cargo test --manifest-path sensor/Cargo.toml
 
       - name: Run cargo clippy

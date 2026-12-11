@@ -57,7 +57,7 @@ On first launch, NetEye generates a one-time random initial password for `admin`
 ### Run Locally
 ```bash
 # 1. Build the pinned BangDB storage engine next to the sensor binary
-python3 tools/build_bangdb.py
+python3 tools/build_bangdb.py --out sensor/target/debug
 
 # 2. (Optional) Build offline vulnerability & IP-ASN databases
 python3 tools/vulndb_build.py
