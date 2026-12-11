@@ -2,6 +2,10 @@
 
 All notable changes to NetEye will be documented in this file.
 
+## [0.1.4] - 2026-12-11
+### Fixed
+- **Windows Antivirus (`LNK/Autorun.Gen`) False Positive**: Replaced all `powershell.exe -WindowStyle Hidden` `.lnk` shortcuts in `Package.wxs` with native `neteye.exe` subcommands (`neteye open`, `neteye open-password`, `neteye open-config`) using Win32 `ShellExecuteW`, eliminating false-positive blocking by AhnLab V3 and other endpoint AV engines.
+
 ## [0.1.3] - 2026-12-10
 ### Fixed & Improved
 - **Automatic Port Fallback**: When the configured port (default `8000`) is already in use (`AddrInUse` / Windows `os error 10048`), NetEye now automatically binds the next available port (`8001..8020`) and writes the active URL to `active-url.txt` (disable with `NETEYE_PORT_STRICT=1`).

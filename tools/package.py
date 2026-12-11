@@ -132,7 +132,6 @@ def windows():
     shutil.copy2(winsw, stage / "neteye-service.exe")
     text_file(PKG / "windows" / "neteye-service.xml", stage / "neteye-service.xml", crlf=True)
     text_file(PKG / "windows" / "neteye.conf", stage / "neteye.conf", crlf=True)
-    text_file(PKG / "windows" / "open-dashboard.ps1", stage / "open-dashboard.ps1", crlf=True, bom=True)
     text_file(PKG / "windows" / "update-intel.ps1", stage / "update-intel.ps1", crlf=True, bom=True)
     text_file(PKG / "THIRD-PARTY.txt", stage / "THIRD-PARTY.txt", crlf=True)
     shutil.copytree(ROOT / "frontend", stage / "frontend")

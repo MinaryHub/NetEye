@@ -36,14 +36,11 @@
     <StandardDirectory Id="DesktopFolder" />
 
     <ComponentGroup Id="Program" Directory="INSTALLFOLDER">
-      <Component>
-        <File Source="$(Stage)\neteye.exe" KeyPath="yes" />
+      <Component Id="NetEyeExeComponent">
+        <File Id="NetEyeExe" Source="$(Stage)\neteye.exe" KeyPath="yes" />
       </Component>
       <Component>
         <File Source="$(Stage)\bangdb.exe" KeyPath="yes" />
-      </Component>
-      <Component>
-        <File Source="$(Stage)\open-dashboard.ps1" KeyPath="yes" />
       </Component>
       <Component>
         <File Source="$(Stage)\update-intel.ps1" KeyPath="yes" />
@@ -97,31 +94,32 @@
       </Component>
     </ComponentGroup>
 
+    <!-- All shortcuts invoke neteye.exe directly (never powershell.exe) to avoid AV LNK/Autorun false positives. -->
     <ComponentGroup Id="Shortcuts" Directory="MenuDir">
       <Component Id="MenuShortcuts" Guid="2D7F4A61-8E3B-4C0A-9F15-7B6E2C4D8A33">
         <Shortcut Id="DashboardShortcut" Name="NetEye Dashboard"
-                  Description="Open NetEye OT Security Monitor in your browser (auto-detects active port)"
-                  Target="[System64Folder]WindowsPowerShell\v1.0\powershell.exe"
-                  Arguments="-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]open-dashboard.ps1&quot;"
+                  Description="Open NetEye OT Security Monitor in your browser"
+                  Target="[#NetEyeExe]"
+                  Arguments="open"
                   WorkingDirectory="INSTALLFOLDER" />
-        <!-- The password file is readable by administrators only, so it is opened elevated. -->
         <Shortcut Id="PasswordShortcut" Name="View Initial Admin Password"
-                  Target="[System64Folder]WindowsPowerShell\v1.0\powershell.exe"
-                  Arguments="-NoProfile -WindowStyle Hidden -Command &quot;Start-Process notepad.exe -Verb RunAs -ArgumentList '[DataDir]initial-admin-password.txt'&quot;" />
+                  Description="Open the one-time initial admin password file"
+                  Target="[#NetEyeExe]"
+                  Arguments="open-password"
+                  WorkingDirectory="INSTALLFOLDER" />
         <Shortcut Id="SettingsShortcut" Name="Edit NetEye Config"
-                  Target="[System64Folder]WindowsPowerShell\v1.0\powershell.exe"
-                  Arguments="-NoProfile -WindowStyle Hidden -Command &quot;Start-Process notepad.exe -Verb RunAs -ArgumentList '[DataDir]neteye.conf'&quot;" />
-        <Shortcut Id="IntelShortcut" Name="Update Threat &amp; IP-ASN DB"
-                  Target="[System64Folder]WindowsPowerShell\v1.0\powershell.exe"
-                  Arguments="-NoProfile -Command &quot;Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile -ExecutionPolicy Bypass -NoExit -Command &amp; { &amp; ''[INSTALLFOLDER]update-intel.ps1''; Restart-Service NetEye }'&quot;" />
+                  Description="Open neteye.conf in Notepad"
+                  Target="[#NetEyeExe]"
+                  Arguments="open-config"
+                  WorkingDirectory="INSTALLFOLDER" />
         <RemoveFolder Id="RemoveMenuDir" On="uninstall" />
         <RegistryValue Root="HKLM" Key="SOFTWARE\NetEye" Name="Shortcuts" Type="integer" Value="1" KeyPath="yes" />
       </Component>
       <Component Id="DesktopShortcut" Directory="DesktopFolder" Guid="A7F3C219-4B8E-4D12-9A61-3E5F8C2B1D44">
         <Shortcut Id="DesktopDashboardShortcut" Name="NetEye Dashboard"
                   Description="Open NetEye OT Security Monitor in your browser"
-                  Target="[System64Folder]WindowsPowerShell\v1.0\powershell.exe"
-                  Arguments="-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]open-dashboard.ps1&quot;"
+                  Target="[#NetEyeExe]"
+                  Arguments="open"
                   WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue Root="HKLM" Key="SOFTWARE\NetEye" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>

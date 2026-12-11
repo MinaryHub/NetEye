@@ -277,6 +277,9 @@ fn main() {
             println!("{}", config_file().map(|p| p.display().to_string()).unwrap_or_else(|| "(no config file)".into()));
             Ok(())
         }
+        "open" => cmd_open(),
+        "open-password" => cmd_open_password(),
+        "open-config" => cmd_open_config(),
         "user" => cmd_user(args),
         "-h" | "--help" | "help" => {
             println!("{}", include_str!("main.rs").lines().take(9).map(|l| l.trim_start_matches("//!")).collect::<Vec<_>>().join("\n"));
@@ -679,15 +682,152 @@ async fn bind_with_fallback(host: &str, preferred: u16, allow_fallback: bool) ->
     Err(last_err.unwrap_or_else(|| format!("{host}:{preferred}: port unavailable")))
 }
 
+fn active_url_path(config: &Config) -> PathBuf {
+    if let Some(p) = env("NETEYE_URL_FILE") {
+        return PathBuf::from(expand(&p));
+    }
+    if cfg!(windows)
+        && let Some(pd) = std::env::var_os("ProgramData")
+    {
+        return PathBuf::from(pd).join("NetEye").join("public").join("active-url.txt");
+    }
+    config.db_path.parent().unwrap_or(Path::new(".")).join("active-url.txt")
+}
+
 fn write_active_url(config: &Config, url: &str) {
-    let path = env("NETEYE_URL_FILE")
-        .map(|p| PathBuf::from(expand(&p)))
-        .unwrap_or_else(|| config.db_path.parent().unwrap_or(Path::new(".")).join("active-url.txt"));
+    let path = active_url_path(config);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Err(e) = std::fs::write(&path, format!("{url}\n")) {
         eprintln!("warning: could not write {}: {e}", path.display());
+    }
+}
+
+fn read_active_url(path: &Path, fallback_port: u16) -> String {
+    if let Ok(text) = std::fs::read_to_string(path) {
+        let trimmed = text.lines().next().unwrap_or("").trim();
+        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            return trimmed.to_string();
+        }
+    }
+    format!("http://127.0.0.1:{fallback_port}/")
+}
+
+#[cfg(windows)]
+fn url_reachable(url: &str) -> bool {
+    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://")).unwrap_or(url);
+    let authority = rest.split('/').next().unwrap_or("");
+    use std::net::{TcpStream, ToSocketAddrs};
+    authority
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut it| it.next())
+        .is_some_and(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok())
+}
+
+#[cfg(windows)]
+fn shell_execute(verb: &str, file: &str, params: Option<&str>) -> Result<(), String> {
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut std::ffi::c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show_cmd: i32,
+        ) -> isize;
+    }
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let v = wide(verb);
+    let f = wide(file);
+    let p = params.map(wide);
+    let p_ptr = p.as_ref().map_or(std::ptr::null(), |w| w.as_ptr());
+    const SW_SHOWNORMAL: i32 = 1;
+    // SAFETY: NUL-terminated UTF-16 slices live across the FFI call.
+    let rc = unsafe { ShellExecuteW(std::ptr::null_mut(), v.as_ptr(), f.as_ptr(), p_ptr, std::ptr::null(), SW_SHOWNORMAL) };
+    if rc > 32 {
+        Ok(())
+    } else {
+        Err(format!("ShellExecuteW({verb}, {file}) failed with code {rc}"))
+    }
+}
+
+fn open_in_browser(url: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        shell_execute("open", url, None)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(url).spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open").arg(url).spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+}
+
+fn cmd_open() -> Result<(), String> {
+    let config = Config::from_env();
+    let url_file = active_url_path(&config);
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut url = read_active_url(&url_file, config.port);
+    #[cfg(windows)]
+    if !url_reachable(&url) {
+        // Ask Windows Service Control Manager to start the NetEye service if stopped.
+        let _ = shell_execute("runas", "sc.exe", Some("start NetEye"));
+        for _ in 0..24 {
+            std::thread::sleep(Duration::from_millis(250));
+            url = read_active_url(&url_file, config.port);
+            if url_reachable(&url) {
+                break;
+            }
+        }
+    }
+    open_in_browser(&url)
+}
+
+fn cmd_open_password() -> Result<(), String> {
+    let config = Config::from_env();
+    let path = if cfg!(windows) {
+        std::env::var_os("ProgramData")
+            .map(|pd| PathBuf::from(pd).join("NetEye").join("initial-admin-password.txt"))
+            .unwrap_or_else(|| config.initial_password_file())
+    } else {
+        config.initial_password_file()
+    };
+    #[cfg(windows)]
+    {
+        let arg = format!("\"{}\"", path.display());
+        shell_execute("runas", "notepad.exe", Some(&arg))
+    }
+    #[cfg(not(windows))]
+    {
+        println!("{}", path.display());
+        Ok(())
+    }
+}
+
+fn cmd_open_config() -> Result<(), String> {
+    let path = config_file().unwrap_or_else(|| {
+        if cfg!(windows)
+            && let Some(pd) = std::env::var_os("ProgramData")
+        {
+            return PathBuf::from(pd).join("NetEye").join("neteye.conf");
+        }
+        PathBuf::from("neteye.conf")
+    });
+    #[cfg(windows)]
+    {
+        let arg = format!("\"{}\"", path.display());
+        shell_execute("runas", "notepad.exe", Some(&arg))
+    }
+    #[cfg(not(windows))]
+    {
+        println!("{}", path.display());
+        Ok(())
     }
 }
 
@@ -707,6 +847,18 @@ mod bind_tests {
             let (_listener, actual) = bind_with_fallback("127.0.0.1", busy_port, true).await.unwrap();
             assert!(actual > busy_port && actual <= busy_port + 20, "got {actual} for busy {busy_port}");
         });
+    }
+
+    #[test]
+    fn read_active_url_handles_valid_and_missing_files() {
+        let tmp = std::env::temp_dir().join(format!("neteye-url-test-{}", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(read_active_url(&tmp, 8000), "http://127.0.0.1:8000/");
+        std::fs::write(&tmp, "http://127.0.0.1:8001/\n").unwrap();
+        assert_eq!(read_active_url(&tmp, 8000), "http://127.0.0.1:8001/");
+        std::fs::write(&tmp, "javascript:alert(1)\n").unwrap();
+        assert_eq!(read_active_url(&tmp, 8000), "http://127.0.0.1:8000/");
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
