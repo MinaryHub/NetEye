@@ -121,7 +121,8 @@ def bangdb(goos: str, goarch: str = "amd64") -> Path:
 # ------------------------------------------------------------------ Windows
 def windows():
     ver = version()
-    run(["cargo", "build", "--release"], cwd=ROOT / "sensor")
+    rustflags = f"{os.environ.get('RUSTFLAGS', '')} -C target-feature=+crt-static".strip()
+    run(["cargo", "build", "--release"], cwd=ROOT / "sensor", env={**os.environ, "RUSTFLAGS": rustflags})
     stage = DIST / "windows" / "stage"
     shutil.rmtree(stage, ignore_errors=True)
     (stage / "data").mkdir(parents=True)
@@ -131,6 +132,7 @@ def windows():
     shutil.copy2(winsw, stage / "neteye-service.exe")
     text_file(PKG / "windows" / "neteye-service.xml", stage / "neteye-service.xml", crlf=True)
     text_file(PKG / "windows" / "neteye.conf", stage / "neteye.conf", crlf=True)
+    text_file(PKG / "windows" / "open-dashboard.ps1", stage / "open-dashboard.ps1", crlf=True, bom=True)
     text_file(PKG / "windows" / "update-intel.ps1", stage / "update-intel.ps1", crlf=True, bom=True)
     text_file(PKG / "THIRD-PARTY.txt", stage / "THIRD-PARTY.txt", crlf=True)
     shutil.copytree(ROOT / "frontend", stage / "frontend")

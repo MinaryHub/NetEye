@@ -6,6 +6,7 @@
   <executable>%BASE%\neteye.exe</executable>
   <arguments>serve</arguments>
   <env name="NETEYE_CONFIG" value="%ProgramData%\NetEye\neteye.conf"/>
+  <env name="NETEYE_URL_FILE" value="%ProgramData%\NetEye\public\active-url.txt"/>
   <workingdirectory>%ProgramData%\NetEye</workingdirectory>
   <logpath>%ProgramData%\NetEye\logs</logpath>
   <log mode="roll-by-size">

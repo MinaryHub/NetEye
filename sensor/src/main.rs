@@ -56,7 +56,7 @@ pub struct Config {
 /// location used by the installers (/etc/neteye/neteye.conf, %ProgramData%\NetEye\neteye.conf).
 pub fn config_file() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("NETEYE_CONFIG") {
-        return Some(PathBuf::from(p));
+        return Some(PathBuf::from(expand(&p.to_string_lossy())));
     }
     let mut candidates = Vec::new();
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
@@ -635,9 +635,19 @@ fn serve() -> Result<(), String> {
                 tokio::time::sleep(Duration::from_secs(wait_hours * 3600)).await;
             }
         });
-        let addr = format!("{}:{}", config.host, config.port);
-        let listener = tokio::net::TcpListener::bind(&addr).await.map_err(|e| format!("{addr}: {e}"))?;
-        println!("NetEye v{} listening on http://{addr}  (frontend: {})", update::VERSION, config.frontend.display());
+        let strict_port = env("NETEYE_PORT_STRICT").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let (listener, bound_port) = bind_with_fallback(&config.host, config.port, !strict_port).await?;
+        let display_host = match config.host.as_str() {
+            "0.0.0.0" | "" => "127.0.0.1",
+            "::" | "[::]" => "[::1]",
+            other => other,
+        };
+        let active_url = format!("http://{display_host}:{bound_port}/");
+        write_active_url(&config, &active_url);
+        if bound_port != config.port {
+            eprintln!("warning: {}:{} is already in use — listening on fallback port {active_url}", config.host, config.port);
+        }
+        println!("NetEye v{} listening on {active_url}  (frontend: {})", update::VERSION, config.frontend.display());
         let app = api::router(state.clone());
         axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
             .with_graceful_shutdown(async { let _ = tokio::signal::ctrl_c().await; })
@@ -646,5 +656,57 @@ fn serve() -> Result<(), String> {
         state.flush();
         Ok::<(), String>(())
     })
+}
+
+async fn bind_with_fallback(host: &str, preferred: u16, allow_fallback: bool) -> Result<(tokio::net::TcpListener, u16), String> {
+    let max_tries: u16 = if allow_fallback && preferred > 0 { 20 } else { 0 };
+    let mut last_err = None;
+    for offset in 0..=max_tries {
+        let Some(port) = preferred.checked_add(offset) else { break };
+        let addr = format!("{host}:{port}");
+        match tokio::net::TcpListener::bind(&addr).await {
+            Ok(listener) => {
+                let actual = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+                return Ok((listener, actual));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && offset < max_tries => {
+                last_err = Some(format!("{addr}: {e}"));
+                continue;
+            }
+            Err(e) => return Err(format!("{addr}: {e}")),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| format!("{host}:{preferred}: port unavailable")))
+}
+
+fn write_active_url(config: &Config, url: &str) {
+    let path = env("NETEYE_URL_FILE")
+        .map(|p| PathBuf::from(expand(&p)))
+        .unwrap_or_else(|| config.db_path.parent().unwrap_or(Path::new(".")).join("active-url.txt"));
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Err(e) = std::fs::write(&path, format!("{url}\n")) {
+        eprintln!("warning: could not write {}: {e}", path.display());
+    }
+}
+
+#[cfg(test)]
+mod bind_tests {
+    use super::*;
+
+    #[test]
+    fn port_fallback_picks_next_free_port_when_busy() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let blocker = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let busy_port = blocker.local_addr().unwrap().port();
+            // Strict mode must fail on an occupied port.
+            assert!(bind_with_fallback("127.0.0.1", busy_port, false).await.is_err());
+            // Fallback mode must bind a subsequent free port.
+            let (_listener, actual) = bind_with_fallback("127.0.0.1", busy_port, true).await.unwrap();
+            assert!(actual > busy_port && actual <= busy_port + 20, "got {actual} for busy {busy_port}");
+        });
+    }
 }
 

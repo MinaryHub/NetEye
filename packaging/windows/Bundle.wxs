@@ -11,7 +11,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
-  <Bundle Name="NetEye OT Sensor" Version="$(Version)" Manufacturer="NetEye"
+  <Bundle Name="NetEye OT Sensor" Version="$(Version)" Manufacturer="MinaryHub"
           UpgradeCode="A43C9E1B-5D2F-4B7A-8C60-1E9F3D2B7A55" Compressed="yes">
     <BootstrapperApplication>
       <bal:WixStandardBootstrapperApplication Theme="hyperlinkSidebarLicense" ShowVersion="yes"
@@ -22,7 +22,7 @@
                          Variable="NpcapInstalled" Bitness="always32" />
 
     <Chain>
-      <ExePackage Id="Npcap" DisplayName="Npcap (패킷 수집 드라이버)" Vital="no" Permanent="yes"
+      <ExePackage Id="Npcap" DisplayName="Npcap (Packet Capture Driver)" Vital="no" Permanent="yes"
                   PerMachine="yes" DetectCondition="NpcapInstalled">
         <ExePackagePayload Name="npcap-installer.exe" DownloadUrl="$(NpcapUrl)" Hash="$(NpcapHash)"
                            Size="$(NpcapSize)" ProductName="Npcap" Description="Npcap packet capture driver" />
