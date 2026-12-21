@@ -2,6 +2,22 @@
 
 All notable changes to NetEye will be documented in this file.
 
+## [0.1.6] - 2026-12-21
+### Performance
+- **Backend Snapshot Caching & Gzip Compression**: Reused cached snapshot JSON for 10s when idle (instead of rebuilding every second), added lazy per-generation `gzip` compression (`Content-Encoding: gzip`, `Vary: Accept-Encoding`) for `/api/snapshot`, skipped `spawn_blocking` on unchanged WebSocket ticks, and eliminated redundant `AssetKey::to_string()` allocations and MAC sorting allocations in `Engine::snapshot_json`.
+- **Faster LAN Discovery**: Parallelized SSDP, mDNS, EtherNet/IP, and BACnet UDP discovery probes, increased TCP sweep workers (`32 -> 64`) with `200ms` connect/banner timeouts, reordered common/OT ports first, and exited dead hosts earlier.
+- **Idle-Zero Frontend Canvas**: Switched `NetGraph` to on-demand `requestAnimationFrame` scheduling (`scheduleFrame` + `visibilitychange`), cached canvas bounding rects, replaced per-frame fade polling with a one-shot timer, cached `searchText` via `WeakMap`, debounced search inputs (`80ms`), and applied incremental panel updates.
+
+### Added & Fixed
+- **Bulk Alert Acknowledgement**: Added `POST /api/alerts/ack-all` (Operator+) with source/severity filtering, plus alert search, severity filter, and `Ack Visible (N)` button in the dashboard.
+- **Inventory Filters, Sort & Quick Actions**: Added asset filter chips (`All` / `OT` / `Risk` / `Alerts` / `Online`), sort selector (`IP` / `Risk` / `Traffic` / `Recent`), map-focus (`⌖`) and copy-address buttons in Asset Detail, and `/` + `Esc` keyboard shortcuts.
+- **Drag-and-Drop PCAP Upload**: Drop `.pcap`, `.pcapng`, or `.cap` files anywhere in the dashboard window (Operator+) to analyze immediately.
+- **Fixes**: Fixed LAN scan popover detected subnet display (`default_cidr`), Alerts CSV acknowledgement column (`status === "acknowledged"`), and Vulnerabilities CSV affected versions column (`versions`).
+
+### UI/UX
+- **Sticky Section Navigation & Quick-Jump KPIs**: Added a sticky blurred topbar, pill section navigation bar with live count badges, and clickable KPI stat cards that jump directly to the relevant panel/filter.
+- **Non-Blocking Toast Notifications & Readability**: Replaced all browser `alert()` popups with toast notifications, bumped dense table/metadata font sizes, and added custom dark scrollbars, `:focus-visible` outlines, and improved mobile wrapping.
+
 ## [0.1.5] - 2026-12-11
 ### Added
 - **Standalone Desktop App Window (`neteye-app`)**: Added a dedicated GUI-subsystem desktop launcher (`neteye-app.exe` on Windows, `/Applications/NetEye.app` on macOS, `neteye-app` on Linux) that launches NetEye in a frameless standalone app window (no browser tabs or URL bar, dedicated app icon, dark `#0b1220` titlebar, isolated profile, and zero console flash on Windows) using Microsoft Edge / Chrome / Brave `--app=` mode with automatic browser fallback.

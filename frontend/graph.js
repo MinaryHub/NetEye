@@ -46,11 +46,21 @@ class NetGraph {
     this.groupCenters = new Map();
     this.groupSignature = "";
     this.input = null;
+    this.rafId = 0;
+    this.fadeTimer = 0;
+    this.rect = null;
     this.bindEvents();
     new ResizeObserver(() => this.resize()).observe(this.wrap);
-    this.resize();
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) this.scheduleFrame();
+    });
     this.frame = this.frame.bind(this);
-    requestAnimationFrame(this.frame);
+    this.resize();
+  }
+
+  scheduleFrame() {
+    if (this.rafId || document.hidden || !this.width) return;
+    this.rafId = requestAnimationFrame(this.frame);
   }
 
   // ------------------------------------------------------------ data
@@ -207,11 +217,22 @@ class NetGraph {
     if (fresh) {
       if (this.lastUpdate && this.flow) this.spawn(spawn, dt, now);
       this.lastUpdate = now;
+      clearTimeout(this.fadeTimer);
+      if (this.edgeList.some((e) => e.rate > 0)) {
+        this.fadeTimer = setTimeout(() => {
+          if (performance.now() - this.lastUpdate >= 2400) {
+            this.edgeList.forEach((e) => { e.rate = 0; });
+            this.layerDirty = true;
+            this.scheduleFrame();
+          }
+        }, 2600);
+      }
     }
     if (structural) {
       this.alpha = Math.max(this.alpha, this.nodeList.some((n) => !n.settled) ? 1 : 0.3);
     }
     this.layerDirty = true;
+    this.scheduleFrame();
   }
 
   /** Re-run the last update with the current options (no packet diffing). */
@@ -466,6 +487,7 @@ class NetGraph {
   // ------------------------------------------------------------ view
   resize() {
     const rect = this.canvas.getBoundingClientRect();
+    this.rect = rect;
     this.dpr = window.devicePixelRatio || 1;
     this.width = rect.width;
     this.height = rect.height;
@@ -473,6 +495,7 @@ class NetGraph {
     this.canvas.height = Math.round(rect.height * this.dpr);
     if (!this.userMoved) this.fit(false);
     this.layerDirty = true;
+    this.scheduleFrame();
   }
 
   bounds() {
@@ -492,6 +515,7 @@ class NetGraph {
     this.view = { k, x: this.width / 2 - ((b.x0 + b.x1) / 2) * k, y: this.height / 2 - ((b.y0 + b.y1) / 2) * k };
     if (user) this.userMoved = false;
     this.layerDirty = true;
+    this.scheduleFrame();
   }
 
   zoomAt(factor, sx, sy) {
@@ -500,6 +524,7 @@ class NetGraph {
     this.view = { k, x: sx - wx * k, y: sy - wy * k };
     this.userMoved = true;
     this.layerDirty = true;
+    this.scheduleFrame();
   }
 
   zoomBy(factor) { this.zoomAt(factor, this.width / 2, this.height / 2); }
@@ -509,6 +534,27 @@ class NetGraph {
     if (!on) this.particles = [];
     try { localStorage.setItem("neteye.flow", on ? "1" : "0"); } catch { /* storage unavailable */ }
     this.layerDirty = true;
+    this.scheduleFrame();
+  }
+
+  setSelected(id) {
+    if (this.selectedId === id) return;
+    this.selectedId = id;
+    this.layerDirty = true;
+    this.scheduleFrame();
+  }
+
+  focusNode(id) {
+    const n = this.nodes.get(id);
+    if (!n || !this.width) return false;
+    const k = Math.max(this.view.k, 1.25);
+    this.view = { k, x: this.width / 2 - n.x * k, y: this.height / 2 - n.y * k };
+    this.userMoved = true;
+    n.flash = performance.now();
+    this.pulsing.add(n);
+    this.layerDirty = true;
+    this.scheduleFrame();
+    return true;
   }
 
   toWorld(sx, sy) { return { x: (sx - this.view.x) / this.view.k, y: (sy - this.view.y) / this.view.k }; }
@@ -525,13 +571,20 @@ class NetGraph {
 
   bindEvents() {
     const c = this.canvas;
-    const local = (e) => { const r = c.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+    const refreshRect = () => { this.rect = c.getBoundingClientRect(); };
+    const local = (e) => {
+      const r = this.rect || c.getBoundingClientRect();
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
+    };
+    c.addEventListener("pointerenter", refreshRect);
     c.addEventListener("wheel", (e) => {
       e.preventDefault();
+      refreshRect();
       const p = local(e);
       this.zoomAt(Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.04 : 0.0012)), p.x, p.y);
     }, { passive: false });
     c.addEventListener("pointerdown", (e) => {
+      refreshRect();
       const p = local(e);
       c.setPointerCapture(e.pointerId);
       this.pointers.set(e.pointerId, p);
@@ -569,6 +622,7 @@ class NetGraph {
       }
       drag.last = p;
       this.layerDirty = true;
+      this.scheduleFrame();
     });
     const end = (e) => {
       this.pointers.delete(e.pointerId);
@@ -584,9 +638,10 @@ class NetGraph {
     c.addEventListener("pointercancel", end);
     c.addEventListener("pointerleave", () => { if (!this.drag) this.hideTooltip(); });
     c.addEventListener("dblclick", (e) => {
+      refreshRect();
       const p = local(e);
       const node = this.nodeAt(p.x, p.y);
-      if (node) { node.fixed = false; this.alpha = Math.max(this.alpha, 0.3); } else this.fit();
+      if (node) { node.fixed = false; this.alpha = Math.max(this.alpha, 0.3); this.scheduleFrame(); } else this.fit();
     });
   }
 
@@ -596,6 +651,7 @@ class NetGraph {
     if (node === this.hover) { if (node) this.placeTooltip(p); return; }
     this.hover = node;
     this.layerDirty = true;
+    this.scheduleFrame();
     if (!node) { this.hideTooltip(); return; }
     let out = 0, inn = 0, peers = 0;
     for (const edge of this.edgeList) {
@@ -635,11 +691,20 @@ class NetGraph {
     this.tooltip.style.top = `${p.y + 16 + h > this.height ? p.y - h - 10 : p.y + 16}px`;
   }
 
-  hideTooltip() { this.tooltip.hidden = true; this.hover = null; }
+  hideTooltip() {
+    if (!this.tooltip.hidden) {
+      this.tooltip.hidden = true;
+      this.hover = null;
+      this.layerDirty = true;
+      this.scheduleFrame();
+    } else {
+      this.hover = null;
+    }
+  }
 
   // ------------------------------------------------------------ drawing
   frame(time) {
-    requestAnimationFrame(this.frame);
+    this.rafId = 0;
     if (document.hidden || !this.width) return;
     if (this.alpha > 0) {
       // Layout gets a time budget per frame, so a large map settles over a few more frames
@@ -650,13 +715,12 @@ class NetGraph {
       if (!this.userMoved) this.fit(false);
       this.layerDirty = true;
     }
-    // The server sends nothing while the network is quiet: let link activity fade out then.
-    if (this.lastUpdate && time - this.lastUpdate > 2500 && this.edgeList.some((e) => e.rate)) {
-      this.edgeList.forEach((e) => { e.rate = 0; });
-      this.layerDirty = true;
+    if (this.layerDirty || this.particles.length || this.pulsing.size) {
+      this.draw(time);
     }
-    if (!this.layerDirty && !this.particles.length && !this.pulsing.size) return;
-    this.draw(time);
+    if (this.alpha > 0 || this.layerDirty || this.particles.length > 0 || this.pulsing.size > 0) {
+      this.scheduleFrame();
+    }
   }
 
   /**

@@ -1748,6 +1748,42 @@ impl Engine {
         true
     }
 
+    /// Acknowledge all open alerts matching the optional source and severity filters.
+    pub fn acknowledge_matching(&mut self, source: Option<&str>, severity: Option<&str>) -> usize {
+        let mut count = 0;
+        for alert in self.alerts.values_mut() {
+            if alert.acknowledged {
+                continue;
+            }
+            let alert_source = if alert.baseline.is_some() {
+                "baseline"
+            } else if alert.anomaly {
+                "anomaly"
+            } else if alert.external {
+                "external"
+            } else {
+                "policy"
+            };
+            if source.is_some_and(|s| s != alert_source) {
+                continue;
+            }
+            if severity.is_some_and(|sev| sev != alert.severity) {
+                continue;
+            }
+            alert.acknowledged = true;
+            if !alert.dirty {
+                alert.dirty = true;
+                self.dirty_alerts.push(alert.key);
+            }
+            count += 1;
+        }
+        if count > 0 {
+            self.generation += 1;
+            self.alert_room_retry_at = 0; // acknowledged alerts can be evicted now
+        }
+        count
+    }
+
     /// Queue a SIEM event for one folded alert or one new summary peer, carrying that entry. Folds
     /// use at most 90% of the queue, so room always remains for new and reopened alerts.
     ///
@@ -2024,8 +2060,12 @@ impl Engine {
             (AssetKey::Ip(x), AssetKey::Ip(y)) => x.cmp(&y),
             (AssetKey::Ip(_), AssetKey::Mac(_)) => std::cmp::Ordering::Less,
             (AssetKey::Mac(_), AssetKey::Ip(_)) => std::cmp::Ordering::Greater,
-            (x, y) => x.to_string().cmp(&y.to_string()),
+            (AssetKey::Mac(x), AssetKey::Mac(y)) => x.cmp(&y),
         });
+        let mut key_strs: FxHashMap<AssetKey, String> = FxHashMap::with_capacity_and_hasher(assets.len(), Default::default());
+        for a in &assets {
+            key_strs.entry(a.key).or_insert_with(|| a.key.to_string());
+        }
         let mut by_server: FxHashMap<AssetKey, Vec<PointView>> = FxHashMap::default();
         for (key, p) in &self.points {
             by_server.entry(key.server).or_default().push(PointView {
@@ -2045,10 +2085,23 @@ impl Engine {
             view.points = by_server.remove(&a.key).unwrap_or_default();
             view
         }).collect();
-        let mut link_views: Vec<LinkView> = self.links.values().map(|l| self.link_view(l)).collect();
+        for l in self.links.values() {
+            key_strs.entry(l.key.client).or_insert_with(|| l.key.client.to_string());
+            key_strs.entry(l.key.server).or_insert_with(|| l.key.server.to_string());
+        }
+        let mut link_views: Vec<LinkView> = self.links.values().map(|l| LinkView {
+            source: key_strs.get(&l.key.client).cloned().unwrap_or_else(|| l.key.client.to_string()),
+            target: key_strs.get(&l.key.server).cloned().unwrap_or_else(|| l.key.server.to_string()),
+            protocol: self.syms.get(l.key.proto), packets: l.packets, packets_back: l.packets_back, bytes: l.bytes,
+            first_seen: iso(l.first_seen), last_seen: iso(l.last_seen),
+            operations: l.operations.iter().map(|(o, n)| (self.syms.get(*o), *n)).collect(),
+            categories: l.categories.iter().map(|(c, n)| (*c, *n)).collect(),
+            profile: l.profile.is_learned().then_some(&l.profile),
+        }).collect();
         link_views.sort_by(|a, b| (&a.source, &a.target, a.protocol).cmp(&(&b.source, &b.target, b.protocol)));
         let mut alerts: Vec<&Alert> = self.alerts.values().collect();
-        alerts.sort_by_key(|a| (a.acknowledged, std::cmp::Reverse(severity_rank(a.severity)), a.last_seen, a.id));
+        alerts.sort_by_key(|a| (a.acknowledged, std::cmp::Reverse(severity_rank(a.severity)),
+                                std::cmp::Reverse(a.last_seen), std::cmp::Reverse(a.id)));
         let open: Vec<&&Alert> = alerts.iter().filter(|a| !a.acknowledged).collect();
         let stats = json!({
             "frames": self.stats.frames,
@@ -2062,7 +2115,21 @@ impl Engine {
             "kev_assets": assets.iter().filter(|a| a.vulns.iter().any(|v| v.kev && v.level != POSSIBLE)).count(),
         });
         let external = self.external_views(now_ms);
-        let alert_views: Vec<AlertView> = alerts.iter().take(500).map(|a| self.alert_view(a)).collect();
+        let alert_views: Vec<AlertView> = alerts.iter().take(500).map(|a| {
+            let src = key_strs.entry(a.src).or_insert_with(|| a.src.to_string()).clone();
+            let dst = a.dst.map(|d| key_strs.entry(d).or_insert_with(|| d.to_string()).clone());
+            AlertView {
+                id: a.id, key: self.alert_key_string(&a.key), severity: a.severity, title: self.syms.get(a.key.title),
+                protocol: self.syms.get(a.protocol), operation: self.syms.get(a.operation), category: a.category,
+                category_label: category_label(a.category), src, dst,
+                count: a.count, first_seen: iso(a.first_seen), last_seen: iso(a.last_seen),
+                status: if a.acknowledged { "acknowledged" } else { "new" },
+                source: if a.baseline.is_some() { "baseline" } else if a.anomaly { "anomaly" }
+                        else if a.external { "external" } else { "policy" },
+                baseline: a.baseline.map(|item| BaselineRef { kind: item.kind(), key: self.item_key(&item) }),
+                details: a.details.iter().map(|(k, v)| (k.as_str(), v)).collect(),
+            }
+        }).collect();
         let snapshot = Snapshot {
             assets: asset_views,
             links: link_views,

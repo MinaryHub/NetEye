@@ -1413,3 +1413,44 @@ fn settings_file_values_expand_and_update_in_place() {
     let _ = std::fs::remove_file(&path);
     assert_eq!(text, "# NetEye\nNETEYE_PORT=8000\nNETEYE_INTERFACE=eth1\nNETEYE_HOST=0.0.0.0\n");
 }
+
+#[test]
+fn bulk_acknowledge_filters_by_source_and_severity() {
+    let mut e = Engine::new();
+    // Policy critical (UMAS Stop PLC = 0x5A, 0x41) + policy high (Modbus Force Listen Only)
+    feed(&mut e, &[
+        tcp("10.0.0.20", "10.0.0.10", 50000, 502, &mbap(1, &[0x5A, 0x00, 0x41])),
+        tcp("10.0.0.20", "10.0.0.10", 50000, 502, &mbap(1, &[8, 0, 4, 0, 0])),
+    ], T0);
+    // Switch to detecting and trigger a baseline alert (medium)
+    e.set_mode(Mode::Detecting, None, false);
+    feed(&mut e, &[tcp("10.0.0.21", "10.0.0.11", 50001, 502, &mbap(1, &[3, 0, 0, 0, 1]))], T0 + 1000);
+
+    let before = snap(&mut e);
+    let open_before = before["alerts"].as_array().unwrap().iter().filter(|a| a["status"] == "new").count();
+    assert!(open_before >= 3, "expected at least 3 open alerts, got {open_before}");
+
+    // Ack only policy + critical
+    let n1 = e.acknowledge_matching(Some("policy"), Some("critical"));
+    assert_eq!(n1, 1);
+    let after1 = snap(&mut e);
+    assert!(after1["alerts"].as_array().unwrap().iter()
+        .all(|a| !(a["source"] == "policy" && a["severity"] == "critical" && a["status"] == "new")));
+    assert!(after1["alerts"].as_array().unwrap().iter()
+        .any(|a| a["source"] == "baseline" && a["status"] == "new"));
+
+    // Ack remaining baseline alerts
+    let n2 = e.acknowledge_matching(Some("baseline"), None);
+    assert!(n2 >= 1);
+    let after2 = snap(&mut e);
+    assert!(after2["alerts"].as_array().unwrap().iter()
+        .all(|a| !(a["source"] == "baseline" && a["status"] == "new")));
+    assert!(after2["alerts"].as_array().unwrap().iter()
+        .any(|a| a["source"] == "policy" && a["severity"] == "high" && a["status"] == "new"));
+
+    // Ack everything left
+    let n3 = e.acknowledge_matching(None, None);
+    assert_eq!(n3, 1);
+    let after3 = snap(&mut e);
+    assert_eq!(after3["stats"]["alert_open"], 0);
+}

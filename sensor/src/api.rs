@@ -23,6 +23,28 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
 use tower_http::services::{ServeDir, ServeFile};
 
+const IDLE_REFRESH_MS: i64 = 10_000;
+
+struct SnapshotCache {
+    generation: u64,
+    built_at: i64,
+    raw: Arc<String>,
+    raw_bytes: Bytes,
+    gzip: Option<Bytes>,
+}
+
+impl Default for SnapshotCache {
+    fn default() -> Self {
+        SnapshotCache {
+            generation: u64::MAX,
+            built_at: 0,
+            raw: Arc::new(String::new()),
+            raw_bytes: Bytes::new(),
+            gzip: None,
+        }
+    }
+}
+
 pub struct AppState {
     pub config: Config,
     pub engine: Arc<Mutex<Engine>>,
@@ -35,7 +57,7 @@ pub struct AppState {
     discover_running: AtomicBool,
     /// Live capture: generation (to ignore a stopping thread's last word) and its stop flag.
     capture: Mutex<(u64, Option<Arc<AtomicBool>>)>,
-    cache: Mutex<(u64, i64, Arc<String>)>,
+    cache: Mutex<SnapshotCache>,
     pub sessions: crate::auth::Sessions,
     /// Syslog/CEF forwarding to the SIEM, when NETEYE_SYSLOG is set.
     pub siem: Option<crate::siem::Forwarder>,
@@ -62,7 +84,7 @@ impl AppState {
             import_running: AtomicBool::new(false),
             discover_running: AtomicBool::new(false),
             capture: Mutex::new((0, None)),
-            cache: Mutex::new((u64::MAX, 0, Arc::new(String::new()))),
+            cache: Mutex::new(SnapshotCache::default()),
             sessions: Default::default(),
             siem: None,
             throttle: Default::default(),
@@ -70,14 +92,19 @@ impl AppState {
         }
     }
 
-    /// Snapshot JSON, rebuilt at most once per second or when the engine changed.
+    /// Snapshot JSON, rebuilt only when engine generation changes or after IDLE_REFRESH_MS
+    /// (to refresh online/stale status without wasting CPU on idle networks).
     pub fn snapshot(&self) -> Arc<String> {
+        self.snapshot_entry().0
+    }
+
+    fn snapshot_entry(&self) -> (Arc<String>, Bytes) {
         let now = now_ms();
         let generation = self.engine.lock().generation;
         {
             let cache = self.cache.lock();
-            if cache.0 == generation && now - cache.1 < 1000 {
-                return cache.2.clone();
+            if cache.generation == generation && now - cache.built_at < IDLE_REFRESH_MS {
+                return (cache.raw.clone(), cache.raw_bytes.clone());
             }
         }
         let body = self.engine.lock().snapshot_json(now);
@@ -85,13 +112,56 @@ impl AppState {
         text.push_str(&body[..body.len().saturating_sub(1)]);
         text.push_str(&format!(",\"sensor\":{},\"import\":{},\"discover\":{},\"vulndb_state\":{}}}",
                                self.sensor.lock(), self.import.lock(), self.discover.lock(), self.vulndb_state.lock()));
-        let text = Arc::new(text);
-        *self.cache.lock() = (generation, now, text.clone());
-        text
+        let raw_bytes = Bytes::from(text.as_bytes().to_vec());
+        let raw = Arc::new(text);
+        let mut cache = self.cache.lock();
+        cache.generation = generation;
+        cache.built_at = now;
+        cache.raw = raw.clone();
+        cache.raw_bytes = raw_bytes.clone();
+        cache.gzip = None;
+        (raw, raw_bytes)
+    }
+
+    /// Return cached snapshot bytes, lazily gzip-compressing once per generation when accepted.
+    pub fn snapshot_http(&self, accept_gzip: bool) -> (Bytes, bool) {
+        let (raw, raw_bytes) = self.snapshot_entry();
+        if !accept_gzip {
+            return (raw_bytes, false);
+        }
+        {
+            let cache = self.cache.lock();
+            if Arc::ptr_eq(&cache.raw, &raw)
+                && let Some(gz) = &cache.gzip
+            {
+                return (gz.clone(), true);
+            }
+        }
+        use std::io::Write;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        if encoder.write_all(&raw_bytes).is_ok()
+            && let Ok(compressed) = encoder.finish()
+        {
+            let gz = Bytes::from(compressed);
+            let mut cache = self.cache.lock();
+            if Arc::ptr_eq(&cache.raw, &raw) {
+                cache.gzip = Some(gz.clone());
+            }
+            return (gz, true);
+        }
+        (raw_bytes, false)
+    }
+
+    pub fn is_snapshot_fresh_for(&self, last: &Arc<String>) -> bool {
+        let generation = self.engine.lock().generation;
+        let cache = self.cache.lock();
+        cache.generation == generation
+            && now_ms() - cache.built_at < IDLE_REFRESH_MS
+            && Arc::ptr_eq(&cache.raw, last)
     }
 
     pub fn invalidate(&self) {
-        self.cache.lock().0 = u64::MAX;
+        self.cache.lock().generation = u64::MAX;
     }
 
     pub fn flush(&self) {
@@ -105,10 +175,6 @@ impl AppState {
 
 pub fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
-}
-
-fn json_response(body: String) -> Response {
-    ([(axum::http::header::CONTENT_TYPE, "application/json")], body).into_response()
 }
 
 fn error(status: StatusCode, detail: impl Into<String>) -> Response {
@@ -125,6 +191,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .nest_service("/assets", ServeDir::new(frontend))
         .route("/api/snapshot", get(snapshot))
         .route("/api/alerts", get(alerts))
+        .route("/api/alerts/ack-all", post(acknowledge_all))
         .route("/api/alerts/{id}/ack", post(acknowledge))
         .route("/api/alerts/{id}/learn", post(learn))
         .route("/api/assets/{id}/manual", post(edit_asset))
@@ -357,9 +424,30 @@ impl AppState {
     }
 }
 
-async fn snapshot(State(s): State<Arc<AppState>>) -> Response {
-    let text = tokio::task::spawn_blocking(move || s.snapshot()).await.unwrap();
-    json_response(text.as_str().to_owned())
+async fn snapshot(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let accept_gzip = headers
+        .get(axum::http::header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("gzip"));
+    let (bytes, gzipped) = tokio::task::spawn_blocking(move || s.snapshot_http(accept_gzip)).await.unwrap();
+    if gzipped {
+        (
+            [
+                (axum::http::header::CONTENT_TYPE, "application/json"),
+                (axum::http::header::VARY, "Accept-Encoding"),
+                (axum::http::header::CONTENT_ENCODING, "gzip"),
+            ],
+            bytes,
+        ).into_response()
+    } else {
+        (
+            [
+                (axum::http::header::CONTENT_TYPE, "application/json"),
+                (axum::http::header::VARY, "Accept-Encoding"),
+            ],
+            bytes,
+        ).into_response()
+    }
 }
 
 #[derive(Deserialize)]
@@ -369,6 +457,25 @@ struct StatusQuery {
 
 async fn alerts(State(s): State<Arc<AppState>>, Query(q): Query<StatusQuery>) -> Json<Value> {
     Json(s.engine.lock().alerts_json(q.status.as_deref()))
+}
+
+#[derive(Deserialize, Default)]
+struct AckAllRequest {
+    source: Option<String>,
+    severity: Option<String>,
+}
+
+async fn acknowledge_all(State(s): State<Arc<AppState>>, body: Option<Json<AckAllRequest>>) -> Response {
+    let req = body.map(|Json(r)| r).unwrap_or_default();
+    let source = req.source.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    let severity = req.severity.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    let count = s.engine.lock().acknowledge_matching(source, severity);
+    if count > 0 {
+        s.invalidate();
+        let state = s.clone();
+        let _ = tokio::task::spawn_blocking(move || state.flush()).await;
+    }
+    Json(json!({"ok": true, "acknowledged": count})).into_response()
 }
 
 async fn acknowledge(State(s): State<Arc<AppState>>, Path(id): Path<u64>) -> Response {
@@ -572,10 +679,15 @@ async fn stream(mut socket: WebSocket, s: Arc<AppState>, token: String) {
             let _ = socket.send(Message::Close(None)).await;
             return;
         }
+        // Fast path: unchanged generation & within idle refresh window — skip spawn_blocking entirely.
+        if last.as_ref().is_some_and(|prev| s.is_snapshot_fresh_for(prev)) {
+            continue;
+        }
         let state = s.clone();
         let text = tokio::task::spawn_blocking(move || state.snapshot()).await.unwrap();
         // Unchanged state is not resent, so an idle network costs the browser nothing.
         if last.as_ref().is_some_and(|prev| Arc::ptr_eq(prev, &text) || prev.as_str() == text.as_str()) {
+            last = Some(text);
             continue;
         }
         if socket.send(Message::Text(text.as_str().into())).await.is_err() {

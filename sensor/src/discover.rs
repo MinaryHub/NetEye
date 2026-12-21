@@ -19,24 +19,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const WORKER_THREADS: usize = 32;
-const CONNECT_TIMEOUT: Duration = Duration::from_millis(300);
-const BANNER_TIMEOUT: Duration = Duration::from_millis(250);
+const WORKER_THREADS: usize = 64;
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
+const BANNER_TIMEOUT: Duration = Duration::from_millis(200);
 
-/// Curated OT/ICS + common IT ports to probe on each private LAN host.
+/// Curated OT/ICS + common IT ports to probe on each private LAN host (fast common & top OT ports first).
 const PROBE_PORTS: &[u16] = &[
-    // OT/ICS protocols
+    80,    // HTTP
+    443,   // HTTPS
+    445,   // SMB (Windows / NAS)
     502,   // Modbus/TCP
+    22,    // SSH
     102,   // Siemens S7comm / IEC 61850 MMS
     44818, // EtherNet/IP (CIP)
     2404,  // IEC 60870-5-104
     20000, // DNP3
     4840,  // OPC UA
-    // Common LAN / device services
-    80,    // HTTP
-    443,   // HTTPS
-    22,    // SSH
-    445,   // SMB (Windows / NAS)
     53,    // DNS (Router / Gateway)
     8080,  // HTTP Alt
     554,   // RTSP (IP Camera)
@@ -265,85 +263,106 @@ fn build_arp_announce(ip: Ipv4Addr, mac: [u8; 6], target_ip: Ipv4Addr, target_ma
 
 /// Safe read-only probes over UDP multicast/broadcast (SSDP, mDNS, EtherNet/IP ListIdentity, BACnet Who-Is).
 fn run_udp_discovery(target: &LanTarget, arp: &HashMap<Ipv4Addr, [u8; 6]>) -> ScanResult {
-    let mut res = ScanResult::default();
     let local_mac = *arp.get(&target.local_ip).unwrap_or(&synthetic_mac(target.local_ip));
+    let merge = |dst: &mut ScanResult, part: ScanResult| {
+        dst.alive.extend(part.alive);
+        dst.frames.extend(part.frames);
+        dst.services += part.services;
+    };
 
-    // 1) SSDP M-SEARCH (239.255.255.250:1900)
-    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
-        let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
-        let req = b"M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: ssdp:all\r\n\r\n";
-        let _ = sock.send_to(req, "239.255.255.250:1900");
-        let deadline = Instant::now() + Duration::from_millis(900);
-        let mut buf = [0u8; 2048];
-        while Instant::now() < deadline {
-            match sock.recv_from(&mut buf) {
-                Ok((n, SocketAddr::V4(from))) if *from.ip() != target.local_ip => {
-                    let ip = *from.ip();
-                    let mac = *arp.get(&ip).unwrap_or(&synthetic_mac(ip));
-                    res.alive.insert(ip);
-                    res.frames.push(build_udp_frame(ip, target.local_ip, 1900, 51900, &buf[..n], mac, local_mac));
-                }
-                _ => break,
-            }
-        }
-    }
-
-    // 2) mDNS PTR query for local hosts/services (224.0.0.251:5353)
-    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
-        let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
-        // DNS standard query: _services._dns-sd._udp.local PTR IN (unicast-response bit set)
-        let mdns_q: &[u8] = &[
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            9, b'_', b's', b'e', b'r', b'v', b'i', b'c', b'e', b's',
-            7, b'_', b'd', b'n', b's', b'-', b's', b'd',
-            4, b'_', b'u', b'd', b'p',
-            5, b'l', b'o', b'c', b'a', b'l', 0,
-            0x00, 0x0c, 0x80, 0x01,
-        ];
-        let _ = sock.send_to(mdns_q, "224.0.0.251:5353");
-        let deadline = Instant::now() + Duration::from_millis(800);
-        let mut buf = [0u8; 2048];
-        while Instant::now() < deadline {
-            match sock.recv_from(&mut buf) {
-                Ok((n, SocketAddr::V4(from))) if *from.ip() != target.local_ip => {
-                    let ip = *from.ip();
-                    let mac = *arp.get(&ip).unwrap_or(&synthetic_mac(ip));
-                    res.alive.insert(ip);
-                    res.frames.push(build_udp_frame(ip, target.local_ip, 5353, 5353, &buf[..n], mac, local_mac));
-                }
-                _ => break,
-            }
-        }
-    }
-
-    // 3) EtherNet/IP ListIdentity broadcast (UDP 44818) & BACnet Who-Is (UDP 47808)
-    for (port, probe) in [
-        (44818u16, &[0x63u8, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0][..]),
-        (47808u16, &[0x81u8, 0x0b, 0x00, 0x0c, 0x01, 0x20, 0xff, 0xff, 0x00, 0xff, 0x10, 0x08][..]),
-    ] {
-        if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
-            let _ = sock.set_broadcast(true);
-            let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
-            let _ = sock.send_to(probe, SocketAddrV4::new(target.broadcast, port));
-            let deadline = Instant::now() + Duration::from_millis(600);
-            let mut buf = [0u8; 2048];
-            while Instant::now() < deadline {
-                match sock.recv_from(&mut buf) {
-                    Ok((n, SocketAddr::V4(from))) if *from.ip() != target.local_ip => {
-                        let ip = *from.ip();
-                        let mac = *arp.get(&ip).unwrap_or(&synthetic_mac(ip));
-                        res.alive.insert(ip);
-                        res.services += 1;
-                        res.frames.push(build_udp_frame(target.local_ip, ip, 52000, port, probe, local_mac, mac));
-                        res.frames.push(build_udp_frame(ip, target.local_ip, port, 52000, &buf[..n], mac, local_mac));
+    std::thread::scope(|s| {
+        let ssdp = s.spawn(|| {
+            let mut res = ScanResult::default();
+            if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+                let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
+                let req = b"M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: ssdp:all\r\n\r\n";
+                let _ = sock.send_to(req, "239.255.255.250:1900");
+                let deadline = Instant::now() + Duration::from_millis(900);
+                let mut buf = [0u8; 2048];
+                while Instant::now() < deadline {
+                    match sock.recv_from(&mut buf) {
+                        Ok((n, SocketAddr::V4(from))) if *from.ip() != target.local_ip => {
+                            let ip = *from.ip();
+                            let mac = *arp.get(&ip).unwrap_or(&synthetic_mac(ip));
+                            res.alive.insert(ip);
+                            res.frames.push(build_udp_frame(ip, target.local_ip, 1900, 51900, &buf[..n], mac, local_mac));
+                        }
+                        _ => break,
                     }
-                    _ => break,
                 }
             }
-        }
-    }
+            res
+        });
 
-    res
+        let mdns = s.spawn(|| {
+            let mut res = ScanResult::default();
+            if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+                let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
+                // DNS standard query: _services._dns-sd._udp.local PTR IN (unicast-response bit set)
+                let mdns_q: &[u8] = &[
+                    0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                    9, b'_', b's', b'e', b'r', b'v', b'i', b'c', b'e', b's',
+                    7, b'_', b'd', b'n', b's', b'-', b's', b'd',
+                    4, b'_', b'u', b'd', b'p',
+                    5, b'l', b'o', b'c', b'a', b'l', 0,
+                    0x00, 0x0c, 0x80, 0x01,
+                ];
+                let _ = sock.send_to(mdns_q, "224.0.0.251:5353");
+                let deadline = Instant::now() + Duration::from_millis(800);
+                let mut buf = [0u8; 2048];
+                while Instant::now() < deadline {
+                    match sock.recv_from(&mut buf) {
+                        Ok((n, SocketAddr::V4(from))) if *from.ip() != target.local_ip => {
+                            let ip = *from.ip();
+                            let mac = *arp.get(&ip).unwrap_or(&synthetic_mac(ip));
+                            res.alive.insert(ip);
+                            res.frames.push(build_udp_frame(ip, target.local_ip, 5353, 5353, &buf[..n], mac, local_mac));
+                        }
+                        _ => break,
+                    }
+                }
+            }
+            res
+        });
+
+        let ot_probe = |port: u16, probe: &'static [u8]| {
+            s.spawn(move || {
+                let mut res = ScanResult::default();
+                if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+                    let _ = sock.set_broadcast(true);
+                    let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
+                    let _ = sock.send_to(probe, SocketAddrV4::new(target.broadcast, port));
+                    let deadline = Instant::now() + Duration::from_millis(600);
+                    let mut buf = [0u8; 2048];
+                    while Instant::now() < deadline {
+                        match sock.recv_from(&mut buf) {
+                            Ok((n, SocketAddr::V4(from))) if *from.ip() != target.local_ip => {
+                                let ip = *from.ip();
+                                let mac = *arp.get(&ip).unwrap_or(&synthetic_mac(ip));
+                                res.alive.insert(ip);
+                                res.services += 1;
+                                res.frames.push(build_udp_frame(target.local_ip, ip, 52000, port, probe, local_mac, mac));
+                                res.frames.push(build_udp_frame(ip, target.local_ip, port, 52000, &buf[..n], mac, local_mac));
+                            }
+                            _ => break,
+                        }
+                    }
+                }
+                res
+            })
+        };
+
+        let enip = ot_probe(44818, &[0x63u8, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let bacnet = ot_probe(47808, &[0x81u8, 0x0b, 0x00, 0x0c, 0x01, 0x20, 0xff, 0xff, 0x00, 0xff, 0x10, 0x08]);
+
+        let mut combined = ScanResult::default();
+        for handle in [ssdp, mdns, enip, bacnet] {
+            if let Ok(part) = handle.join() {
+                merge(&mut combined, part);
+            }
+        }
+        combined
+    })
 }
 
 /// Safe read-only banner / identification probe on an already-connected TCP service.
@@ -407,6 +426,7 @@ where
     let shared_alive: Mutex<HashSet<Ipv4Addr>> = Mutex::new(HashSet::new());
     let shared_services = AtomicUsize::new(combined.services);
 
+    let pre_alive = &combined.alive;
     let local_mac = *arp_before.get(&target.local_ip).unwrap_or(&synthetic_mac(target.local_ip));
     let threads = WORKER_THREADS.min(total.max(1));
 
@@ -419,7 +439,7 @@ where
                         break;
                     }
                     let host = target.hosts[i];
-                    let mut host_alive = false;
+                    let mut host_alive = pre_alive.contains(&host) || arp_before.contains_key(&host);
                     let mut open_ports = Vec::new();
                     let mut host_frames = Vec::new();
                     let host_mac = *arp_before.get(&host).unwrap_or(&synthetic_mac(host));
@@ -445,9 +465,9 @@ where
                                 host_alive = true;
                             }
                             Err(_) => {
-                                // If the first 3 most-common ports all time out on a host not yet seen alive,
-                                // assume the IP is unoccupied to keep /24 sweeps under ~3-4 seconds.
-                                if !host_alive && p_idx >= 8 {
+                                // If the first 4 fast common/OT ports all time out on an unknown host,
+                                // assume the IP is unoccupied to keep /24 sweeps fast.
+                                if !host_alive && p_idx >= 3 {
                                     break;
                                 }
                             }

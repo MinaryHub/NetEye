@@ -102,6 +102,22 @@ function peerDescription(id) {
   return parts.join(" · ");
 }
 
+/** Toast notifications (non-blocking replacement for alert()). */
+function showToast(message, kind = "info") {
+  const box = document.getElementById("toast-container");
+  if (!box) return;
+  while (box.children.length >= 4) box.firstElementChild.remove();
+  const el = document.createElement("div");
+  el.className = `toast toast-${kind}`;
+  el.setAttribute("role", kind === "error" ? "alert" : "status");
+  el.textContent = String(message ?? "");
+  box.appendChild(el);
+  setTimeout(() => {
+    el.classList.add("toast-out");
+    setTimeout(() => el.remove(), 220);
+  }, 3800);
+}
+
 /** Replace an element's markup only when it changed: avoids table flicker and preserves selection. */
 const renderedHtml = new WeakMap();
 function setHtml(element, html) {
@@ -110,11 +126,18 @@ function setHtml(element, html) {
   element.innerHTML = html;
 }
 
+let assetFilter = "all";
+let assetSort = "ip";
+let latestAlertAssets = new Set();
+let latestAlertPairs = new Set();
+let visibleOpenAlerts = [];
+const alertSearch = document.getElementById("alert-search");
+const alertSeverity = document.getElementById("alert-severity");
+const ackVisibleBtn = document.getElementById("btn-ack-visible");
+const assetSortSelect = document.getElementById("asset-sort");
+
 const graph = new NetGraph(document.querySelector(".graph-wrap"), {
-  onSelect: (id) => {
-    selectedId = id;
-    render(latestSnapshot);
-  },
+  onSelect: (id) => selectAsset(id),
 });
 const flowButton = document.getElementById("flow-toggle");
 flowButton.setAttribute("aria-pressed", String(graph.flow));
@@ -147,47 +170,118 @@ graphMode.addEventListener("change", () => graph.setOption("mode", graphMode.val
 graphExternal.addEventListener("change", () => graph.setOption("collapseExternal", graphExternal.checked));
 graphIsolated.addEventListener("change", () => graph.setOption("hideIsolated", graphIsolated.checked));
 
+const searchCache = new WeakMap();
 function searchText(asset) {
+  let text = searchCache.get(asset);
+  if (text !== undefined) return text;
   const m = asset.manual || {};
   const org = asset.org || {};
-  return [asset.label, asset.ip, asset.device_type, asset.vendor, asset.model, asset.name, asset.hostname, asset.os,
+  text = [asset.label, asset.ip, asset.device_type, asset.vendor, asset.model, asset.name, asset.hostname, asset.os,
     org.name, org.holder, org.asn && `AS${org.asn}`, ...(asset.domains || []),
     m.name, m.location, m.owner, m.notes, CRIT_LABEL[m.criticality],
     asset.firmware, ...(asset.macs || []), ...(asset.protocols || [])].join(" ").toLowerCase();
+  searchCache.set(asset, text);
+  return text;
+}
+
+function ipSortKey(asset) {
+  const ip = asset.ip || "";
+  const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(ip);
+  if (!m) return `1:${asset.label || asset.id || ""}`;
+  return `0:${m[1].padStart(3, "0")}.${m[2].padStart(3, "0")}.${m[3].padStart(3, "0")}.${m[4].padStart(3, "0")}`;
+}
+
+function getVisibleAssets(snapshot) {
+  const assets = snapshot.assets || [];
+  const query = searchInput.value.trim().toLowerCase();
+  const filtered = assets.filter((asset) => {
+    if (query && !searchText(asset).includes(query)) return false;
+    if (assetFilter === "ot") return asset.device_type && asset.device_type !== "Unknown";
+    if (assetFilter === "vuln") return (asset.vulns || []).some((v) => v.level !== "possible");
+    if (assetFilter === "alert") return latestAlertAssets.has(asset.id);
+    if (assetFilter === "online") return asset.status !== "stale";
+    return true;
+  });
+  if (assetSort === "risk") {
+    return filtered.sort((a, b) => (b.risk || 0) - (a.risk || 0) || (b.packets || 0) - (a.packets || 0));
+  }
+  if (assetSort === "packets") {
+    return filtered.sort((a, b) => (b.packets || 0) - (a.packets || 0));
+  }
+  if (assetSort === "recent") {
+    return filtered.sort((a, b) => (Date.parse(b.last_seen) || 0) - (Date.parse(a.last_seen) || 0));
+  }
+  return filtered.sort((a, b) => ipSortKey(a).localeCompare(ipSortKey(b)));
+}
+
+function selectAsset(id, { focusMap = false } = {}) {
+  selectedId = id;
+  if (focusMap) {
+    graph.setSelected(id);
+    const focused = graph.focusNode(id);
+    if (!focused && graph.options.collapseExternal) {
+      graph.setOption("collapseExternal", false);
+      graph.focusNode(id);
+    }
+    document.getElementById("section-topology")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  } else {
+    graph.setSelected(id);
+  }
+  renderAssetList(getVisibleAssets(latestSnapshot));
+  renderAssetDetail(assetById(id));
+}
+
+function renderTopologyAndInventory(snapshot, fresh = false) {
+  const assets = snapshot.assets || [];
+  const visibleAssets = getVisibleAssets(snapshot);
+  const visibleIds = new Set(visibleAssets.map((asset) => asset.id));
+  const visibleLinks = (snapshot.links || []).filter((link) =>
+    visibleIds.has(link.source) && visibleIds.has(link.target));
+  document.getElementById("asset-count-badge").textContent = visibleAssets.length;
+  document.getElementById("empty-state").hidden = assets.length > 0;
+  graph.update(visibleAssets, visibleLinks, latestAlertPairs, selectedId, fresh);
+  renderAssetList(visibleAssets);
+  renderAssetDetail(assetById(selectedId));
+}
+
+function setNavBadge(id, count) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = count > 999 ? "999+" : String(count);
+  el.classList.toggle("has-items", count > 0);
 }
 
 function render(snapshot) {
   const fresh = snapshot !== latestSnapshot;
   latestSnapshot = snapshot;
   const assets = snapshot.assets || [];
-  const query = searchInput.value.trim().toLowerCase();
-  const visibleAssets = assets.filter((asset) => searchText(asset).includes(query));
-  const visibleIds = new Set(visibleAssets.map((asset) => asset.id));
-  const visibleLinks = (snapshot.links || []).filter((link) =>
-    visibleIds.has(link.source) && visibleIds.has(link.target));
   const stats = snapshot.stats || {};
+  const openAlerts = (snapshot.alerts || []).filter((a) => a.status === "new");
+  latestAlertPairs = new Set(openAlerts.map((a) => `${a.src}|${a.dst}`));
+  latestAlertAssets = new Set();
+  for (const a of openAlerts) {
+    if (a.src) latestAlertAssets.add(a.src);
+    if (a.dst) latestAlertAssets.add(a.dst);
+  }
 
   document.getElementById("stat-assets").textContent = stats.asset_count ?? assets.length;
   document.getElementById("stat-ot-assets").textContent = stats.ot_asset_count ?? 0;
   document.getElementById("stat-links").textContent = stats.link_count ?? 0;
   document.getElementById("stat-alerts").textContent = stats.alert_open ?? 0;
   document.getElementById("stat-alerts-high").textContent = stats.alert_critical ?? 0;
-  document.getElementById("asset-count-badge").textContent = visibleAssets.length;
-  document.getElementById("empty-state").hidden = assets.length > 0;
+  document.getElementById("stat-vuln").textContent = stats.vulnerable_assets ?? 0;
+  document.getElementById("stat-kev").textContent = stats.kev_assets ?? 0;
+
+  const flaggedExternal = (snapshot.external || []).filter((e) => e.score >= 30).length;
+  setNavBadge("nav-vuln-count", stats.vulnerable_assets ?? 0);
+  setNavBadge("nav-ext-count", flaggedExternal);
+  setNavBadge("nav-alert-count", stats.alert_open ?? 0);
+
   renderStatus(snapshot.sensor || {});
   renderImport(snapshot.import || {}, snapshot.discover || {});
   renderBaseline(snapshot.baseline);
   renderVulns(snapshot);
-  document.getElementById("stat-vuln").textContent = stats.vulnerable_assets ?? 0;
-  document.getElementById("stat-kev").textContent = stats.kev_assets ?? 0;
-
-  const alertPairs = new Set((snapshot.alerts || []).filter((a) => a.status === "new")
-    .map((a) => `${a.src}|${a.dst}`));
-
-  graph.update(visibleAssets, visibleLinks, alertPairs, selectedId, fresh);
-
-  renderAssetList(visibleAssets);
-  renderAssetDetail(assets.find((asset) => asset.id === selectedId));
+  renderTopologyAndInventory(snapshot, fresh);
   renderAlerts(snapshot.alerts || []);
   renderExternal(snapshot);
 }
@@ -382,7 +476,11 @@ function renderAssetDetail(asset) {
           <h3>${escapeHtml(displayName(asset))} ${critBadge(asset)}</h3>
           ${displayName(asset) !== asset.label ? `<p class="asset-ip">${escapeHtml(asset.label)}</p>` : ""}
         </div>
-        <button class="button ghost" data-edit-asset="${escapeHtml(asset.id)}" data-min-role="operator">Edit Info</button>
+        <div class="detail-actions">
+          <button class="button ghost icon-btn" type="button" data-focus-asset="${escapeHtml(asset.id)}" title="Center on Network Map" aria-label="Center on Network Map">⌖</button>
+          <button class="button ghost icon-btn" type="button" data-copy-text="${escapeHtml(asset.label)}" title="Copy address">Copy</button>
+          <button class="button ghost" type="button" data-edit-asset="${escapeHtml(asset.id)}" data-min-role="operator">Edit Info</button>
+        </div>
       </div>
       <p class="asset-type">${escapeHtml(shortType(asset))}${asset.manual && asset.manual.device_type ? ' <b class="manual-tag">Manual</b>' : ""}</p>
       <div class="detail-grid">
@@ -517,7 +615,8 @@ async function setMode(mode, reset = false) {
   const response = await api("/api/baseline/mode", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
-  if (!response.ok) alert(`Failed to change baseline mode (${response.status})`);
+  if (!response.ok) showToast(`Failed to change baseline mode (${response.status})`, "error");
+  else showToast(reset ? "Baseline reset — learning from scratch" : `Switched to ${mode} mode`, "success");
   await loadSnapshot();
 }
 
@@ -569,7 +668,23 @@ function renderExternal(snapshot) {
 
 function renderAlerts(alerts) {
   const source = alertSource.value;
-  const rows = alerts.filter((a) => (showAcked.checked || a.status === "new") && (!source || a.source === source));
+  const severity = alertSeverity ? alertSeverity.value : "";
+  const query = alertSearch ? alertSearch.value.trim().toLowerCase() : "";
+  const rows = alerts.filter((a) => {
+    if (!showAcked.checked && a.status !== "new") return false;
+    if (source && a.source !== source) return false;
+    if (severity && a.severity !== severity) return false;
+    if (query) {
+      const hay = `${a.title || ""} ${a.protocol || ""} ${a.operation || ""} ${labelOf(a.src)} ${a.dst ? labelOf(a.dst) : ""}`.toLowerCase();
+      if (!hay.includes(query)) return false;
+    }
+    return true;
+  });
+  visibleOpenAlerts = rows.filter((a) => a.status === "new");
+  if (ackVisibleBtn) {
+    ackVisibleBtn.disabled = visibleOpenAlerts.length === 0;
+    ackVisibleBtn.textContent = visibleOpenAlerts.length ? `Ack Visible (${visibleOpenAlerts.length})` : "Ack Visible";
+  }
   if (rows.length === 0) {
     setHtml(alertsBody, `<tr><td colspan="8" class="empty-row">No alerts to display.</td></tr>`);
     return;
@@ -591,13 +706,57 @@ function renderAlerts(alerts) {
   }).join(""));
 }
 
+function setActiveAssetFilter(filter) {
+  assetFilter = filter || "all";
+  document.querySelectorAll("#asset-filter-chips .chip").forEach((chip) => {
+    chip.classList.toggle("active", chip.dataset.assetFilter === assetFilter);
+  });
+  renderTopologyAndInventory(latestSnapshot, false);
+}
+
+function debounce(fn, ms = 80) {
+  let timer = 0;
+  return (...args) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn(...args), ms);
+  };
+}
+
 document.addEventListener("click", async (event) => {
+  const chip = event.target.closest("#asset-filter-chips .chip");
+  if (chip) {
+    setActiveAssetFilter(chip.dataset.assetFilter);
+    return;
+  }
+  const jump = event.target.closest(".stat-card[data-jump]");
+  if (jump) {
+    if (jump.dataset.assetFilter) setActiveAssetFilter(jump.dataset.assetFilter);
+    document.querySelector(jump.dataset.jump)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    return;
+  }
+  const focusBtn = event.target.closest("[data-focus-asset]");
+  if (focusBtn) {
+    selectAsset(focusBtn.dataset.focusAsset, { focusMap: true });
+    return;
+  }
+  const copyBtn = event.target.closest("[data-copy-text]");
+  if (copyBtn) {
+    const val = copyBtn.dataset.copyText;
+    try {
+      await navigator.clipboard.writeText(val);
+      showToast(`Copied ${val}`, "success");
+    } catch {
+      showToast("Could not copy to clipboard", "error");
+    }
+    return;
+  }
   const learn = event.target.closest("[data-learn]");
   if (learn) {
     learn.disabled = true;
     try {
       const res = await api(`/api/alerts/${learn.dataset.learn}/learn`, { method: "POST" });
       if (!res.ok) learn.disabled = false;
+      else showToast("Added behavior to baseline", "success");
       await loadSnapshot();
     } catch {
       learn.disabled = false;
@@ -618,15 +777,73 @@ document.addEventListener("click", async (event) => {
   }
   const target = event.target.closest("[data-id]");
   if (target) {
-    selectedId = target.dataset.id;
-    render(latestSnapshot);
+    selectAsset(target.dataset.id, { focusMap: Boolean(target.closest("table")) });
   }
 });
-searchInput.addEventListener("input", () => render(latestSnapshot));
-showAcked.addEventListener("change", () => render(latestSnapshot));
-alertSource.addEventListener("change", () => render(latestSnapshot));
-vulnLevel.addEventListener("change", () => render(latestSnapshot));
-externalFilter.addEventListener("change", () => render(latestSnapshot));
+
+document.addEventListener("keydown", (event) => {
+  const tag = document.activeElement?.tagName;
+  const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+  if (event.key === "/" && !typing && !event.ctrlKey && !event.metaKey) {
+    event.preventDefault();
+    searchInput.focus();
+    return;
+  }
+  if ((event.key === "Enter" || event.key === " ") && document.activeElement?.matches?.(".stat-card[data-jump]")) {
+    event.preventDefault();
+    document.activeElement.click();
+  }
+});
+
+ackVisibleBtn?.addEventListener("click", async () => {
+  const count = visibleOpenAlerts.length;
+  if (!count) return;
+  if (!confirm(`Acknowledge ${count} open alert${count === 1 ? "" : "s"} matching the current filter?`)) return;
+  ackVisibleBtn.disabled = true;
+  try {
+    const query = alertSearch ? alertSearch.value.trim() : "";
+    let acked = 0;
+    if (!query) {
+      const res = await api("/api/alerts/ack-all", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source: alertSource.value || null,
+          severity: alertSeverity?.value || null,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.detail || `Bulk acknowledge failed (${res.status})`, "error");
+        return;
+      }
+      acked = data.acknowledged ?? count;
+    } else {
+      const ids = visibleOpenAlerts.map((a) => a.id);
+      for (let i = 0; i < ids.length; i += 16) {
+        const batch = ids.slice(i, i + 16);
+        const results = await Promise.all(batch.map((id) => api(`/api/alerts/${id}/ack`, { method: "POST" }).catch(() => null)));
+        acked += results.filter((r) => r && r.ok).length;
+      }
+    }
+    showToast(`Acknowledged ${acked} alert${acked === 1 ? "" : "s"}`, "success");
+    await loadSnapshot();
+  } finally {
+    ackVisibleBtn.disabled = visibleOpenAlerts.length === 0;
+  }
+});
+
+searchInput.addEventListener("input", debounce(() => renderTopologyAndInventory(latestSnapshot, false), 80));
+assetSortSelect?.addEventListener("change", () => {
+  assetSort = assetSortSelect.value || "ip";
+  renderTopologyAndInventory(latestSnapshot, false);
+});
+showAcked.addEventListener("change", () => renderAlerts(latestSnapshot.alerts || []));
+alertSource.addEventListener("change", () => renderAlerts(latestSnapshot.alerts || []));
+alertSeverity?.addEventListener("change", () => renderAlerts(latestSnapshot.alerts || []));
+alertSearch?.addEventListener("input", debounce(() => renderAlerts(latestSnapshot.alerts || []), 80));
+vulnLevel.addEventListener("change", () => renderVulns(latestSnapshot));
+externalFilter.addEventListener("change", () => renderExternal(latestSnapshot));
 document.getElementById("vulndb-input").addEventListener("change", async (event) => {
   const file = event.target.files[0];
   event.target.value = "";
@@ -637,8 +854,10 @@ document.getElementById("vulndb-input").addEventListener("change", async (event)
   if (!response.ok) {
     const detail = await response.json().catch(() => ({}));
     info.textContent = `Upload failed: ${detail.detail || response.status}`;
+    showToast(`Vuln DB upload failed: ${detail.detail || response.status}`, "error");
     return;
   }
+  showToast(`Loaded vulnerability DB ${file.name}`, "success");
   await loadSnapshot();
 });
 document.getElementById("btn-detect").addEventListener("click", () => setMode("detecting"));
@@ -649,13 +868,12 @@ document.getElementById("btn-reset").addEventListener("click", () => {
   }
 });
 
-document.getElementById("pcap-input").addEventListener("change", async (event) => {
-  const file = event.target.files[0];
-  event.target.value = "";
+async function uploadPcapFile(file) {
   if (!file) return;
   const status = document.getElementById("import-status");
   status.textContent = `Uploading ${file.name}…`;
   status.className = "import-status running";
+  showToast(`Uploading ${file.name} for analysis…`, "info");
   const response = await api("/api/pcap", {
     method: "POST",
     headers: { "Content-Type": "application/octet-stream", "X-Filename": encodeURIComponent(file.name) },
@@ -665,7 +883,46 @@ document.getElementById("pcap-input").addEventListener("change", async (event) =
     const detail = await response.json().catch(() => ({}));
     status.textContent = `Upload failed: ${detail.detail || response.status}`;
     status.className = "import-status error";
+    showToast(`PCAP upload failed: ${detail.detail || response.status}`, "error");
   }
+}
+
+document.getElementById("pcap-input").addEventListener("change", (event) => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  uploadPcapFile(file);
+});
+
+// Drag-and-drop PCAP upload across the window (Operator+).
+const dropOverlay = document.getElementById("drop-overlay");
+let dragDepth = 0;
+const isFileDrag = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
+window.addEventListener("dragenter", (event) => {
+  if (!can("operator") || !isFileDrag(event)) return;
+  event.preventDefault();
+  dragDepth += 1;
+  if (dropOverlay) dropOverlay.hidden = false;
+});
+window.addEventListener("dragover", (event) => {
+  if (!can("operator") || !isFileDrag(event)) return;
+  event.preventDefault();
+});
+window.addEventListener("dragleave", () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0 && dropOverlay) dropOverlay.hidden = true;
+});
+window.addEventListener("drop", (event) => {
+  if (!can("operator") || !isFileDrag(event)) return;
+  event.preventDefault();
+  dragDepth = 0;
+  if (dropOverlay) dropOverlay.hidden = true;
+  const file = event.dataTransfer.files && event.dataTransfer.files[0];
+  if (!file) return;
+  if (!/\.(pcap|pcapng|cap)$/i.test(file.name)) {
+    showToast("Unsupported file type. Drop a .pcap, .pcapng, or .cap file.", "error");
+    return;
+  }
+  uploadPcapFile(file);
 });
 
 const discoverPopover = document.getElementById("discover-popover");
@@ -686,10 +943,11 @@ async function refreshDiscoverInfo() {
     const res = await api("/api/discover");
     if (!res.ok) return;
     const data = await res.json();
-    if (data.detected_cidr && discoverDetectedEl) {
-      discoverDetectedEl.textContent = `Detected: ${data.detected_cidr}`;
+    const cidr = data.default_cidr || data.detected_cidr;
+    if (cidr && discoverDetectedEl) {
+      discoverDetectedEl.textContent = `Detected: ${cidr}`;
       if (discoverCidrInput && !discoverCidrInput.value) {
-        discoverCidrInput.placeholder = `Auto (${data.detected_cidr})`;
+        discoverCidrInput.placeholder = `Auto (${cidr})`;
       }
     }
   } catch {}
@@ -815,6 +1073,7 @@ function exportReport(kind) {
   const stamp = exportStamp();
   if (kind === "json") {
     downloadFile(`neteye-snapshot-${stamp}.json`, JSON.stringify(snap, null, 2), "application/json;charset=utf-8");
+    showToast("Exported snapshot JSON", "success");
     return;
   }
   if (kind === "assets") {
@@ -831,6 +1090,7 @@ function exportReport(kind) {
       a.manual?.location || "", a.manual?.owner || "", a.manual?.criticality || "",
     ]);
     downloadFile(`neteye-assets-${stamp}.csv`, toCsv(headers, rows), "text/csv;charset=utf-8");
+    showToast(`Exported ${rows.length} assets to CSV`, "success");
     return;
   }
   if (kind === "alerts") {
@@ -841,9 +1101,10 @@ function exportReport(kind) {
     const rows = (snap.alerts || []).map((a) => [
       a.id, a.severity, a.source || "policy", a.title, a.src || "", a.dst || "",
       a.protocol || "", a.operation || "", a.category || "", a.count ?? 1,
-      a.acknowledged ? "yes" : "no", a.first_seen || "", a.last_seen || "",
+      a.status === "acknowledged" ? "yes" : "no", a.first_seen || "", a.last_seen || "",
     ]);
     downloadFile(`neteye-alerts-${stamp}.csv`, toCsv(headers, rows), "text/csv;charset=utf-8");
+    showToast(`Exported ${rows.length} alerts to CSV`, "success");
     return;
   }
   if (kind === "vulns") {
@@ -857,11 +1118,12 @@ function exportReport(kind) {
         rows.push([
           a.label, a.vendor || "", a.model || "", a.firmware || "", v.id, v.title || "",
           (v.cves || []).join("; "), LEVEL_LABEL[v.level] || v.level || "",
-          v.cvss ?? "", v.kev ? "yes" : "no", v.score ?? "", v.affected || "", v.remediation || "",
+          v.cvss ?? "", v.kev ? "yes" : "no", v.score ?? "", v.versions || "", v.remediation || "",
         ]);
       }
     }
     downloadFile(`neteye-vulnerabilities-${stamp}.csv`, toCsv(headers, rows), "text/csv;charset=utf-8");
+    showToast(`Exported ${rows.length} vulnerability matches to CSV`, "success");
     return;
   }
   if (kind === "external") {
@@ -877,6 +1139,7 @@ function exportReport(kind) {
       e.packets_out ?? 0, e.packets_in ?? 0, e.last_seen || "",
     ]);
     downloadFile(`neteye-external-${stamp}.csv`, toCsv(headers, rows), "text/csv;charset=utf-8");
+    showToast(`Exported ${rows.length} external peers to CSV`, "success");
   }
 }
 
@@ -901,6 +1164,8 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     closeDiscoverPopover();
     closeExportMenu();
+    if (document.activeElement === searchInput) searchInput.blur();
+    if (alertSearch && document.activeElement === alertSearch) alertSearch.blur();
   }
 });
 
@@ -1095,7 +1360,8 @@ async function saveUpdateSettings() {
   if (res.ok) {
     const data = await res.json();
     renderUpdatePanel(data);
-    if (data.warning) alert(data.warning);
+    if (data.warning) showToast(data.warning, "error");
+    else showToast("Update settings saved", "success");
   }
 }
 document.getElementById("opt-auto-check").addEventListener("change", saveUpdateSettings);
@@ -1172,8 +1438,9 @@ document.getElementById("capture-form").addEventListener("submit", async (event)
     body: JSON.stringify({ interface: select.value || null }),
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) alert(data.detail || `Failed to apply capture interface (${response.status})`);
-  else if (data.warning) alert(data.warning);
+  if (!response.ok) showToast(data.detail || `Failed to apply capture interface (${response.status})`, "error");
+  else if (data.warning) showToast(data.warning, "info");
+  else showToast("Capture interface updated", "success");
   setTimeout(loadCaptureSettings, 1500);
 });
 
@@ -1192,7 +1459,7 @@ async function adminRequest(url, method, body) {
     method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined,
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) alert(data.detail || `Request failed (${response.status})`);
+  if (!response.ok) showToast(data.detail || `Request failed (${response.status})`, "error");
   await loadAdmin();
   return response.ok;
 }
@@ -1269,6 +1536,7 @@ async function saveAsset(values) {
     return;
   }
   assetDialog.close();
+  showToast(Object.keys(values).length ? "Asset info saved" : "Manual fields cleared", "success");
   await loadSnapshot();
 }
 
@@ -1318,7 +1586,7 @@ document.getElementById("password-form").addEventListener("submit", async (event
     return;
   }
   passwordDialog.close();
-  alert("Password updated. Other active sessions have been signed out.");
+  showToast("Password updated. Other active sessions have been signed out.", "success");
 });
 
 async function start() {

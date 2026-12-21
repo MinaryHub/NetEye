@@ -148,35 +148,43 @@
         </div>
       </section>
 
+      <nav class="section-nav" aria-label="Dashboard sections">
+        <a href="#section-topology">Topology</a>
+        <a href="#section-vulns">Vulnerabilities <span id="nav-vuln-count" class="nav-badge">0</span></a>
+        <a href="#section-external">External <span id="nav-ext-count" class="nav-badge">0</span></a>
+        <a href="#section-alerts">Alerts <span id="nav-alert-count" class="nav-badge">0</span></a>
+        <a href="#updates-panel" data-min-role="admin">Settings</a>
+      </nav>
+
       <section class="stat-grid" aria-label="Network Summary">
-        <article class="stat-card">
+        <article class="stat-card" data-jump="#section-topology" data-asset-filter="all" role="button" tabindex="0">
           <span class="stat-label">Observed Assets</span>
           <strong id="stat-assets">0</strong>
           <span class="stat-foot">Discovered on network</span>
         </article>
-        <article class="stat-card accent-card">
+        <article class="stat-card accent-card" data-jump="#section-topology" data-asset-filter="ot" role="button" tabindex="0">
           <span class="stat-label">Identified OT Assets</span>
           <strong id="stat-ot-assets">0</strong>
           <span class="stat-foot">Protocol-verified devices</span>
         </article>
-        <article class="stat-card">
+        <article class="stat-card" data-jump="#section-topology" role="button" tabindex="0">
           <span class="stat-label">Communications</span>
           <strong id="stat-links">0</strong>
           <span class="stat-foot">Client → Server links</span>
         </article>
-        <article class="stat-card vuln-card">
+        <article class="stat-card vuln-card" data-jump="#section-vulns" role="button" tabindex="0">
           <span class="stat-label">Vulnerable Assets</span>
           <strong id="stat-vuln">0</strong>
           <span class="stat-foot"><span id="stat-kev">0</span> with CISA KEV</span>
         </article>
-        <article class="stat-card alert-card">
+        <article class="stat-card alert-card" data-jump="#section-alerts" role="button" tabindex="0">
           <span class="stat-label">Open Alerts</span>
           <strong id="stat-alerts">0</strong>
           <span class="stat-foot"><span id="stat-alerts-high">0</span> High / Critical</span>
         </article>
       </section>
 
-      <section class="workspace">
+      <section id="section-topology" class="workspace">
         <div class="graph-panel">
           <div class="panel-heading">
             <div>
@@ -185,7 +193,7 @@
             </div>
             <label class="search-box">
               <span aria-hidden="true">⌕</span>
-              <input id="asset-search" type="search" placeholder="Search IP, vendor, model, type" autocomplete="off">
+              <input id="asset-search" type="search" placeholder="Search IP, vendor, model (/)" autocomplete="off">
             </label>
           </div>
           <div class="graph-options" role="group" aria-label="Network map options">
@@ -245,6 +253,21 @@
             </div>
             <span id="asset-count-badge" class="count-badge">0</span>
           </div>
+          <div class="inventory-toolbar">
+            <div class="filter-chips" id="asset-filter-chips" role="group" aria-label="Filter assets">
+              <button type="button" class="chip active" data-asset-filter="all">All</button>
+              <button type="button" class="chip" data-asset-filter="ot">OT</button>
+              <button type="button" class="chip" data-asset-filter="vuln">Risk</button>
+              <button type="button" class="chip" data-asset-filter="alert">Alerts</button>
+              <button type="button" class="chip" data-asset-filter="online">Online</button>
+            </div>
+            <select id="asset-sort" class="compact-select" aria-label="Sort assets">
+              <option value="ip">Sort: IP</option>
+              <option value="risk">Sort: Risk ↓</option>
+              <option value="packets">Sort: Traffic ↓</option>
+              <option value="recent">Sort: Recent</option>
+            </select>
+          </div>
           <div id="asset-list" class="asset-list">
             <div class="list-placeholder">Discovered assets will appear here.</div>
           </div>
@@ -257,7 +280,7 @@
         </aside>
       </section>
 
-      <section class="alerts-panel vuln-panel">
+      <section id="section-vulns" class="alerts-panel vuln-panel">
         <div class="panel-heading">
           <div>
             <h2>Vulnerabilities</h2>
@@ -285,7 +308,7 @@
         </div>
       </section>
 
-      <section class="alerts-panel external-panel">
+      <section id="section-external" class="alerts-panel external-panel">
         <div class="panel-heading">
           <div>
             <h2>External Communications</h2>
@@ -309,13 +332,21 @@
         </div>
       </section>
 
-      <section class="alerts-panel">
+      <section id="section-alerts" class="alerts-panel">
         <div class="panel-heading">
           <div>
             <h2>Security Alerts</h2>
             <p>Detects risky industrial commands (Policy), baseline deviations, statistical/process anomalies, and risky external links.</p>
           </div>
           <div class="alert-filters">
+            <input id="alert-search" class="compact-search" type="search" placeholder="Filter alerts…" autocomplete="off">
+            <select id="alert-severity" aria-label="Alert severity filter">
+              <option value="">All Severities</option>
+              <option value="critical">Critical</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
             <select id="alert-source" aria-label="Alert source filter">
               <option value="">All Sources</option>
               <option value="policy">Policy</option>
@@ -324,6 +355,7 @@
               <option value="external">External</option>
             </select>
             <label class="toggle"><input id="show-acked" type="checkbox"> Show Acknowledged</label>
+            <button id="btn-ack-visible" class="button ghost compact-btn" type="button" data-min-role="operator" title="Acknowledge all open alerts matching current filter">Ack Visible</button>
           </div>
         </div>
         <div class="table-wrap">
@@ -491,6 +523,13 @@
         </span>
         <span id="capture-interface">Capture interface not configured</span>
       </footer>
+      <div id="drop-overlay" class="drop-overlay" hidden>
+        <div class="drop-card">
+          <strong>Drop PCAP file to analyze</strong>
+          <span>Supports .pcap, .pcapng, and .cap captures</span>
+        </div>
+      </div>
+      <div id="toast-container" class="toast-container" aria-live="polite"></div>
     </main>
     <script src="/assets/graph.js" defer></script>
     <script src="/assets/app.js" defer></script>
