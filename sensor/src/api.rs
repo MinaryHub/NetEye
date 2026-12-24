@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -55,6 +55,8 @@ pub struct AppState {
     pub vulndb_state: Mutex<Value>,
     import_running: AtomicBool,
     discover_running: AtomicBool,
+    /// The last write to the database failed.
+    store_down: AtomicBool,
     /// Live capture: generation (to ignore a stopping thread's last word) and its stop flag.
     capture: Mutex<(u64, Option<Arc<AtomicBool>>)>,
     cache: Mutex<SnapshotCache>,
@@ -83,6 +85,7 @@ impl AppState {
             discover: Arc::new(Mutex::new(json!({"running": false, "cidr": null, "done": 0, "total": 0, "found": 0, "error": null, "last_result": null}))),
             import_running: AtomicBool::new(false),
             discover_running: AtomicBool::new(false),
+            store_down: AtomicBool::new(false),
             capture: Mutex::new((0, None)),
             cache: Mutex::new(SnapshotCache::default()),
             sessions: Default::default(),
@@ -164,12 +167,43 @@ impl AppState {
         self.cache.lock().generation = u64::MAX;
     }
 
+    /// Last write, then stop the database.
+    pub fn close(&self) {
+        self.flush();
+        self.store.lock().take();
+    }
+
+    /// Write what changed to the database. While the database does not answer, changes stay marked
+    /// in the engine, and everything is written once it is back.
     pub fn flush(&self) {
-        let changes = self.engine.lock().take_changes();
-        if let Some(store) = self.store.lock().as_mut()
-            && let Err(e) = store.save(&changes) {
-                eprintln!("store: {e}");
+        // The store first: two flushes at once must save in the order they took their changes.
+        let mut store = self.store.lock();
+        let Some(store) = store.as_mut() else {
+            self.engine.lock().take_changes();
+            return;
+        };
+        if self.store_down.load(Ordering::Relaxed) {
+            if store.recover().is_err() {
+                return;
             }
+            eprintln!("store: the database is available again");
+        }
+        let changes = self.engine.lock().take_changes();
+        let result = store.save(&changes);
+        let failed = result.is_err();
+        if let Err(e) = result {
+            eprintln!("store: {e}");
+            let mut engine = self.engine.lock();
+            engine.requeue_all(&changes);
+            if !self.store_down.load(Ordering::Relaxed) {
+                engine.sensor_alert("high", "Database not available (results are kept in memory only)",
+                                    vec![("error".into(), e.into())], now_ms());
+            }
+        }
+        if self.store_down.swap(failed, Ordering::Relaxed) != failed {
+            self.sensor.lock()["database_down"] = failed.into();
+            self.invalidate();
+        }
     }
 }
 
@@ -402,6 +436,9 @@ impl AppState {
             sensor["interface"] = interface.clone().map(Value::from).unwrap_or(Value::Null);
             sensor["enabled"] = false.into();
             sensor["error"] = Value::Null;
+            for key in ["received", "dropped", "last_packet", "silent"] {
+                sensor[key] = Value::Null;
+            }
         }
         if let (Some(interface), Some(stop)) = (interface, stop) {
             start_live_capture(self.clone(), interface, stop, generation);
@@ -650,7 +687,8 @@ async fn upload_pcap(State(s): State<Arc<AppState>>, headers: HeaderMap, body: B
         {
             let mut st = state.import.lock();
             match result {
-                Ok(stats) => st["last_result"] = json!({"file": name, "frames": stats.frames, "skipped": stats.skipped}),
+                Ok(stats) => st["last_result"] = json!({"file": name, "frames": stats.frames, "skipped": stats.skipped,
+                                                         "incomplete": stats.incomplete}),
                 Err(e) => st["error"] = format!("{name}: {e}").into(),
             }
             st["running"] = false.into();
@@ -697,56 +735,172 @@ async fn stream(mut socket: WebSocket, s: Arc<AppState>, token: String) {
     }
 }
 
-/// Capture thread: copies packets into a batch arena and applies each batch under one engine lock.
+/// Without a single packet for this long, the mirror port or cable is suspect.
+const SILENT_AFTER: Duration = Duration::from_secs(60);
+const RETRY_FIRST: Duration = Duration::from_secs(5);
+const RETRY_MAX: Duration = Duration::from_secs(60);
+/// Share of packets lost over a reporting period that deserves an alert.
+const DROP_ALERT_PERCENT: u64 = 1;
+const DROP_PERIOD: Duration = Duration::from_secs(30);
+
+/// Copies packets into a batch arena, applies each batch under one engine lock, and keeps the
+/// sensor status up to date.
+struct CaptureSink {
+    state: Arc<AppState>,
+    interface: String,
+    generation: u64,
+    arena: Vec<u8>,
+    batch: Vec<(usize, usize, i64)>,
+    last_flush: Instant,
+    started: bool,
+    /// When the last packet arrived, by the sensor's own clock.
+    last_packet: Instant,
+    last_packet_ms: i64,
+    any_packet: bool,
+    silent: bool,
+    /// Counters published last, and at the start of the current drop period.
+    published: (u32, u32),
+    period: (Instant, u32, u32),
+}
+
+impl CaptureSink {
+    fn new(state: Arc<AppState>, interface: String, generation: u64) -> Self {
+        let now = Instant::now();
+        CaptureSink {
+            state, interface, generation, arena: Vec::with_capacity(4 << 20), batch: Vec::with_capacity(1024),
+            last_flush: now, started: false, last_packet: now, last_packet_ms: 0, any_packet: false, silent: false,
+            published: (0, 0), period: (now, 0, 0),
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.batch.is_empty() {
+            return;
+        }
+        let mut engine = self.state.engine.lock();
+        for (start, len, ts) in self.batch.drain(..) {
+            engine.process_raw(&self.arena[start..start + len], ts);
+        }
+        drop(engine);
+        self.arena.clear();
+        self.last_packet = Instant::now();
+        self.last_packet_ms = now_ms();
+        self.any_packet = true;
+        if self.silent {
+            self.silent = false;
+            self.status(|s| s["silent"] = false.into());
+        }
+    }
+
+    /// A capture that was replaced in the meantime must not overwrite the new status.
+    fn status(&self, change: impl FnOnce(&mut Value)) {
+        if self.state.capture_current(self.generation) {
+            change(&mut self.state.sensor.lock());
+            self.state.invalidate();
+        }
+    }
+
+    fn alert(&self, severity: &'static str, title: &str, mut details: Vec<(String, Value)>) {
+        if self.state.capture_current(self.generation) {
+            details.insert(0, ("interface".into(), self.interface.clone().into()));
+            self.state.engine.lock().sensor_alert(severity, title, details, now_ms());
+        }
+    }
+
+    fn failed(&mut self, error: &crate::live::CaptureError) {
+        self.flush();
+        eprintln!("capture: {}: {}", self.interface, error.message);
+        self.status(|s| {
+            s["enabled"] = false.into();
+            s["error"] = error.message.clone().into();
+        });
+        if std::mem::take(&mut self.started) {
+            self.alert("high", "Live capture interrupted", vec![("error".into(), error.message.clone().into())]);
+        }
+    }
+}
+
+impl crate::live::Sink for CaptureSink {
+    fn started(&mut self) {
+        self.started = true;
+        (self.published, self.period) = ((0, 0), (Instant::now(), 0, 0));
+        (self.last_packet, self.silent) = (Instant::now(), false);
+        self.status(|s| {
+            s["enabled"] = true.into();
+            s["error"] = Value::Null;
+            s["silent"] = false.into();
+        });
+    }
+
+    fn packet(&mut self, data: &[u8], ts_ms: i64) {
+        self.batch.push((self.arena.len(), data.len(), ts_ms));
+        self.arena.extend_from_slice(data);
+        if self.batch.len() >= 1024 || self.last_flush.elapsed() >= Duration::from_millis(20) {
+            self.flush();
+            self.last_flush = Instant::now();
+        }
+    }
+
+    fn idle(&mut self) {
+        self.flush();
+        if !self.silent && self.last_packet.elapsed() >= SILENT_AFTER {
+            self.silent = true;
+            self.status(|s| s["silent"] = true.into());
+            // An interface that never delivered anything is a matter of setup, shown as status only.
+            if self.any_packet {
+                self.alert("high", "No traffic on the capture interface", vec![
+                    ("silent_seconds".into(), self.last_packet.elapsed().as_secs().into()),
+                    ("last_packet".into(), crate::engine::iso(self.last_packet_ms).into())]);
+            }
+        }
+    }
+
+    fn counters(&mut self, received: u32, dropped: u32) {
+        if (received, dropped) != self.published {
+            self.published = (received, dropped);
+            if self.state.capture_current(self.generation) {
+                // No invalidation: packets change the engine anyway, and that refreshes the snapshot.
+                let mut s = self.state.sensor.lock();
+                (s["received"], s["dropped"]) = (received.into(), dropped.into());
+                s["last_packet"] = if self.any_packet { crate::engine::iso(self.last_packet_ms).into() } else { Value::Null };
+            }
+        }
+        let (since, r0, d0) = self.period;
+        if since.elapsed() >= DROP_PERIOD {
+            self.period = (Instant::now(), received, dropped);
+            let (received, dropped) = (received.wrapping_sub(r0) as u64, dropped.wrapping_sub(d0) as u64);
+            if dropped > 0 && dropped * 100 >= received * DROP_ALERT_PERCENT {
+                self.alert("medium", "Packets lost during capture (sensor overloaded)", vec![
+                    ("received".into(), received.into()), ("dropped".into(), dropped.into()),
+                    ("period_seconds".into(), DROP_PERIOD.as_secs().into())]);
+            }
+        }
+    }
+}
+
+/// Capture thread. An interface that fails or is not there yet is tried again until it works.
 fn start_live_capture(state: Arc<AppState>, interface: String, stop: Arc<AtomicBool>, generation: u64) {
     std::thread::Builder::new().name("capture".into()).spawn(move || {
-        let mut arena: Vec<u8> = Vec::with_capacity(4 << 20);
-        let mut batch: Vec<(usize, usize, i64)> = Vec::with_capacity(1024);
-        let mut last_flush = std::time::Instant::now();
-        let flush = |arena: &mut Vec<u8>, batch: &mut Vec<(usize, usize, i64)>| {
-            if batch.is_empty() {
+        let mut sink = CaptureSink::new(state, interface.clone(), generation);
+        let mut wait = RETRY_FIRST;
+        while let Err(error) = crate::live::capture(&interface, &stop, &mut sink) {
+            if sink.started {
+                wait = RETRY_FIRST;
+            }
+            sink.failed(&error);
+            if !error.retry {
                 return;
             }
-            let mut engine = state.engine.lock();
-            for (start, len, ts) in batch.drain(..) {
-                engine.process_raw(&arena[start..start + len], ts);
-            }
-            arena.clear();
-        };
-        let ready_state = state.clone();
-        let mut arena_cell = std::mem::take(&mut arena);
-        let mut batch_cell = std::mem::take(&mut batch);
-        let shared = std::cell::RefCell::new((&mut arena_cell, &mut batch_cell));
-        crate::live::capture(&interface, stop,
-            |result| {
-                // A capture that was replaced in the meantime must not overwrite the new status.
-                if !ready_state.capture_current(generation) {
+            let until = Instant::now() + wait;
+            while Instant::now() < until {
+                if stop.load(Ordering::Relaxed) {
                     return;
                 }
-                let mut sensor = ready_state.sensor.lock();
-                match result {
-                    Ok(()) => sensor["enabled"] = true.into(),
-                    Err(e) => sensor["error"] = e.into(),
-                }
-            },
-            |data, ts| {
-                let mut cells = shared.borrow_mut();
-                let (arena, batch) = &mut *cells;
-                batch.push((arena.len(), data.len(), ts));
-                arena.extend_from_slice(data);
-                if batch.len() >= 1024 || last_flush.elapsed() >= Duration::from_millis(20) {
-                    flush(arena, batch);
-                    last_flush = std::time::Instant::now();
-                }
-            },
-            || {
-                let mut cells = shared.borrow_mut();
-                let (arena, batch) = &mut *cells;
-                flush(arena, batch);
-            });
-        if state.capture_current(generation) {
-            state.sensor.lock()["enabled"] = false.into();
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            wait = (wait * 2).min(RETRY_MAX);
         }
-        state.invalidate();
+        sink.flush();
+        sink.status(|s| s["enabled"] = false.into());
     }).expect("spawn capture thread");
 }

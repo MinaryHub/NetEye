@@ -445,7 +445,8 @@ fn cmd_import(mut args: Vec<String>) -> Result<(), String> {
     }
     let snap: serde_json::Value = serde_json::from_str(&engine.snapshot_json(api::now_ms())).unwrap();
     let summary = serde_json::json!({
-        "import": {"frames": stats.frames, "skipped": stats.skipped, "seconds": elapsed.as_secs_f64()},
+        "import": {"frames": stats.frames, "skipped": stats.skipped, "incomplete": stats.incomplete,
+                   "seconds": elapsed.as_secs_f64()},
         "stats": snap["stats"],
         "assets": snap["assets"].as_array().unwrap().iter().map(|a| serde_json::json!({
             "label": a["label"], "device_type": a["device_type"], "vendor": a["vendor"], "model": a["model"],
@@ -654,13 +655,43 @@ fn serve() -> Result<(), String> {
         }
         println!("NetEye v{} listening on {active_url}  (frontend: {})", update::VERSION, config.frontend.display());
         let app = api::router(state.clone());
+        let stopping = state.clone();
         axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
-            .with_graceful_shutdown(async { let _ = tokio::signal::ctrl_c().await; })
+            .with_graceful_shutdown(async move {
+                stop_requested().await;
+                println!("stopping: saving results");
+                // Saved before anything else, whatever open browser connections do to the rest.
+                let s = stopping.clone();
+                let _ = tokio::task::spawn_blocking(move || { s.set_capture(None); s.flush(); }).await;
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(5));
+                    stopping.close();
+                    std::process::exit(0);
+                });
+            })
             .await.map_err(|e| e.to_string())?;
-        state.set_capture(None);
-        state.flush();
+        state.close();
         Ok::<(), String>(())
     })
+}
+
+/// Ctrl-C, or the request of a service manager (systemd and launchd send SIGTERM).
+async fn stop_requested() {
+    let ctrl_c = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await; // no console: only the service manager can stop us
+        }
+    };
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        match signal(SignalKind::terminate()) {
+            Ok(mut terminate) => tokio::select! { _ = ctrl_c => {}, _ = terminate.recv() => {} },
+            Err(_) => ctrl_c.await,
+        }
+    }
+    #[cfg(not(unix))]
+    ctrl_c.await;
 }
 
 async fn bind_with_fallback(host: &str, preferred: u16, allow_fallback: bool) -> Result<(tokio::net::TcpListener, u16), String> {

@@ -65,6 +65,12 @@ pub fn check(method: &Method, path: &str, host: Option<&str>, origin: Option<&st
     Ok(())
 }
 
+/// Names and texts taken from the network end up in the dashboard. Should escaping ever fail, no
+/// script but the dashboard's own files runs, and nothing can be sent to another site.
+const CONTENT_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+    img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; \
+    form-action 'self'; frame-ancestors 'none'";
+
 pub async fn middleware(State(allowed): State<Arc<AllowedHosts>>, request: Request, next: Next) -> Response {
     let headers = request.headers();
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
@@ -81,6 +87,7 @@ pub async fn middleware(State(allowed): State<Arc<AllowedHosts>>, request: Reque
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY")); // no clickjacking via iframes
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CONTENT_POLICY));
     response
 }
 

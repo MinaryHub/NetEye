@@ -1991,3 +1991,114 @@ fn a_flood_of_made_up_addresses_is_bounded() {
     at(&mut e, 21_000, &tcp("192.168.77.7", "10.0.0.10", 50000, 502, &mbap(0, &[0x5A, 0, 0x40])));
     assert_eq!(count_of(&snap(&mut e), "Schneider PLC Run State Change: UMAS Start PLC"), 1);
 }
+
+// ------------------------------------------------------- capture files
+fn pcap_file(name: &str, linktype: u32, records: &[Vec<u8>]) -> std::path::PathBuf {
+    let mut out = vec![0xD4, 0xC3, 0xB2, 0xA1, 2, 0, 4, 0];
+    out.extend([0u8; 8]);
+    out.extend(65535u32.to_le_bytes());
+    out.extend(linktype.to_le_bytes());
+    for r in records {
+        out.extend(((T0 / 1000) as u32).to_le_bytes());
+        out.extend([0u8; 4]);
+        out.extend((r.len() as u32).to_le_bytes());
+        out.extend((r.len() as u32).to_le_bytes());
+        out.extend(r);
+    }
+    let path = std::env::temp_dir().join(format!("neteye-test-{}-{name}.pcap", std::process::id()));
+    std::fs::write(&path, out).unwrap();
+    path
+}
+fn import(path: &std::path::Path) -> std::io::Result<(crate::pcap::ReadStats, Value)> {
+    let mut e = Engine::new();
+    let stats = crate::pcap::read_file(path, |data, ts| e.process_raw(data, ts));
+    let _ = std::fs::remove_file(path);
+    stats.map(|s| (s, snap(&mut e)))
+}
+
+#[test]
+fn captures_without_an_ethernet_header() {
+    let packet = segment(102, 1, &s7_stop())[14..].to_vec();
+    let cooked = [&[0u8, 0, 0, 1, 0, 6][..], &mac(HMI_MAC), &[0, 0, 8, 0], &packet].concat();
+    let cooked2 = [&[8u8, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0, 6][..], &mac(HMI_MAC), &[0, 0], &packet].concat();
+    let loopback = [&[2u8, 0, 0, 0][..], &packet].concat();
+    let analyzer = [&[0u8; 4][..], &segment(102, 1, &s7_stop())].concat();
+    for (linktype, record, has_mac) in [(101, packet.clone(), false), (228, packet, false), (113, cooked, true),
+                                        (276, cooked2, true), (0, loopback, false), (240, analyzer, true)] {
+        let (stats, s) = import(&pcap_file(&format!("link{linktype}"), linktype, &[record, vec![0; 3]])).unwrap();
+        assert_eq!(titles(&s), ["S7 PLC Stop Command"], "link type {linktype}");
+        assert_eq!(s["stats"]["asset_count"], 2, "link type {linktype}");
+        assert_eq!(by_label(&s)["10.0.0.40"]["macs"].as_array().unwrap().len(), has_mac as usize, "link type {linktype}");
+        assert_eq!(stats.frames + stats.skipped, 2);
+    }
+    let (stats, _) = import(&pcap_file("wifi", 105, &[vec![0; 60]])).unwrap();
+    assert_eq!((stats.frames, stats.skipped), (0, 1));
+}
+
+#[test]
+fn a_capture_cut_short_keeps_what_it_has() {
+    let path = pcap_file("cut", 1, &[segment(102, 1, &s7_stop()), segment(102, 1, &s7_stop())]);
+    let whole = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &whole[..whole.len() - 5]).unwrap();
+    let (stats, s) = import(&path).unwrap();
+    assert!(stats.incomplete);
+    assert_eq!((stats.frames, count_of(&s, "S7 PLC Stop Command")), (1, 1));
+    // Nothing readable at all is still an error.
+    let path = pcap_file("empty", 1, &[segment(102, 1, &s7_stop())]);
+    std::fs::write(&path, &whole[..60]).unwrap();
+    assert!(import(&path).is_err());
+    let path = pcap_file("other", 1, &[]);
+    std::fs::write(&path, b"this is not a capture").unwrap();
+    assert!(import(&path).is_err());
+}
+
+// ------------------------------------------------------- the sensor's own health
+#[test]
+fn a_database_failure_loses_nothing() {
+    let dir = std::env::temp_dir().join(format!("neteye-test-store-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let database = dir.join("t.db");
+    let open = || Store::open(crate::storage::Target::from_env(&database).unwrap()).unwrap();
+    let engine = Arc::new(parking_lot::Mutex::new(Engine::new()));
+    let state = crate::api::AppState::new(crate::Config::from_env(), engine.clone(), Some(open()), None);
+    engine.lock().process_raw(&segment(102, 1, &s7_stop()), T0);
+    state.flush();
+    state.store.lock().as_mut().unwrap().kill_database();
+    // Seen while the database is down.
+    engine.lock().process_raw(&tcp("10.0.0.30", "10.0.0.10", 50001, 502, &mbap(0, &[0x5A, 0, 0x41])), T0 + 1000);
+    state.flush();
+    assert_eq!(state.sensor.lock()["database_down"], true);
+    assert_eq!(titles(&snap(&mut engine.lock())).iter().filter(|t| t.starts_with("Database not available")).count(), 1);
+    // The next flush restarts it and writes everything.
+    state.flush();
+    assert_eq!(state.sensor.lock()["database_down"], false);
+    state.close();
+    let store = open();
+    let mut restored = Engine::new();
+    store.load_into(&mut restored).unwrap();
+    let s = snap(&mut restored);
+    for title in ["S7 PLC Stop Command", "Schneider PLC Run State Change: UMAS Stop PLC"] {
+        assert_eq!(count_of(&s, title), 1, "{title}");
+    }
+    assert_eq!(s["stats"]["asset_count"], 4);
+    drop(store);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_missing_capture_interface_is_reported_and_tried_again() {
+    if crate::live::list_devices().is_err() {
+        return; // no libpcap here
+    }
+    let engine = Arc::new(parking_lot::Mutex::new(Engine::new()));
+    let state = Arc::new(crate::api::AppState::new(crate::Config::from_env(), engine, None, None));
+    state.set_capture(Some("neteye-none0".into()));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while state.sensor.lock()["error"].is_null() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let sensor = state.sensor.lock().clone();
+    assert!(!sensor["error"].is_null() && sensor["enabled"] == false, "{sensor}");
+    state.set_capture(None);
+    assert!(state.sensor.lock()["error"].is_null());
+}

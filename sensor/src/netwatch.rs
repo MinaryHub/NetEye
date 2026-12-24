@@ -72,7 +72,7 @@ pub struct NetWatch {
     /// Unicast ARP replies are visible (mirror port, not an ordinary switch port), so a missing
     /// reply means something.
     sees_replies: bool,
-    next_check: i64,
+    last_check: i64,
 }
 
 /// Cards that legitimately share an address: router redundancy (VRRP, HSRP, GLBP, CARP) and the
@@ -212,10 +212,11 @@ impl NetWatch {
 
     /// Called with every packet; once a second, looks for attempts that stayed unanswered.
     pub fn check(&mut self, now: i64) -> Vec<Event> {
-        if now < self.next_check {
+        // Packet time may also jump back: an old capture imported while live capture runs.
+        if (0..1000).contains(&(now - self.last_check)) {
             return Vec::new();
         }
-        self.next_check = now + 1000;
+        self.last_check = now;
         let mut events = Vec::new();
         for (src, source) in self.sources.iter_mut().filter(|(_, s)| s.tries.len() >= SCAN_FAILED) {
             let mut hosts: FxHashMap<u32, usize> = FxHashMap::default();
@@ -239,7 +240,7 @@ impl NetWatch {
 
 impl Attempt {
     fn failed(&self, now: i64) -> bool {
-        self.refused || now - self.at >= ANSWER_MS
+        self.refused || (ANSWER_MS..=SCAN_WINDOW_MS).contains(&(now - self.at))
     }
 }
 

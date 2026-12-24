@@ -155,6 +155,8 @@ const ADDRESSES_PER_MAC: usize = 8;
 const MACS_PER_ASSET: usize = 16;
 /// Stands for every address beyond the limit.
 const OVERFLOW_ASSET: AssetKey = AssetKey::Ip(0);
+/// Source of alerts about the sensor itself (shown as "Sensor" in the dashboard).
+const SENSOR: AssetKey = AssetKey::Ip(0);
 const ALERT_OVERFLOW_TITLE: &str = "Alert limit reached (new alerts aggregated here)";
 const OVERFLOW_RECENT: usize = 50;
 /// SIEM events per summary/overflow alert between two drains of the queue (the rest are batched).
@@ -567,8 +569,8 @@ impl Engine {
         if frame.ts_ms > self.clock {
             self.clock = frame.ts_ms;
         }
-        for event in self.netwatch.check(self.clock) {
-            self.network_alert(event, self.clock);
+        for event in self.netwatch.check(frame.ts_ms) {
+            self.network_alert(event, frame.ts_ms);
         }
         if self.clock >= self.next_external_sweep {
             self.next_external_sweep = self.clock + 60_000;
@@ -2409,6 +2411,42 @@ impl Engine {
     }
 
     /// Restore state from stored documents (same JSON layout as the snapshot).
+    /// The changes last taken did not reach the store: everything is due again. Work goes on in
+    /// memory meanwhile, and nothing more is taken until the store answers.
+    pub fn requeue_all(&mut self, lost: &Changes) {
+        for id in &lost.deleted_assets {
+            if let Some(key) = AssetKey::parse(id) {
+                self.deleted_assets.insert(key);
+            }
+        }
+        for key in &lost.deleted_links {
+            if let Some(key) = self.parse_link_key(key) {
+                self.deleted_links.insert(key);
+            }
+        }
+        self.assets.values_mut().for_each(|a| a.dirty = true);
+        self.dirty_assets = self.assets.keys().copied().collect();
+        self.links.values_mut().for_each(|l| l.dirty = true);
+        self.dirty_links = self.links.keys().copied().collect();
+        self.alerts.values_mut().for_each(|a| a.dirty = true);
+        self.dirty_alerts = self.alerts.keys().copied().collect();
+        self.points_reset = true;
+        self.baseline.rewrite = true;
+        self.baseline.meta_dirty = true;
+    }
+
+    /// The sensor's own condition (capture lost, database down), reported like any other alert.
+    pub fn sensor_alert(&mut self, severity: &'static str, title: &str, details: Vec<(String, Value)>, now: i64) {
+        let title = self.syms.intern(title);
+        let op = self.syms.intern("Sensor health");
+        self.alert(severity, title, self.sym_empty, op, SENSOR, None, now, "", details.clone(), None);
+        if let Some(alert) = self.alerts.get_mut(&AlertKey { title, src: SENSOR, dst: None }) {
+            alert.anomaly = true;
+            alert.details = details;
+        }
+        self.generation += 1;
+    }
+
     pub fn point_key_string(&self, k: &PointKey) -> String {
         let kind = if k.measured { "|read" } else { "" };
         format!("{}|{}|{}{kind}", k.server, self.syms.get(k.proto), self.syms.get(k.point))
@@ -2695,6 +2733,7 @@ impl Engine {
                 (None, _) if a.anomaly && title.starts_with("Process value out of range") => "NE-PROCESS-RANGE".to_string(),
                 (None, _) if a.anomaly && title.starts_with("Unlearned state value") => "NE-PROCESS-STATE".to_string(),
                 (None, _) if a.anomaly && title.starts_with("Write to unlearned address") => "NE-PROCESS-NEWPOINT".to_string(),
+                (None, "Sensor health") => "NE-SENSOR-HEALTH".to_string(),
                 (None, "ARP conflict") => "NE-NET-ARPSPOOF".to_string(),
                 (None, "MAC address change") => "NE-NET-MACMOVE".to_string(),
                 (None, "Scan") if title == "Port scan" => "NE-NET-SCAN".to_string(),

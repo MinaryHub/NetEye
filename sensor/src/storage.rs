@@ -173,6 +173,8 @@ pub struct Store {
     base: String,
     authorization: String,
     child: Option<Child>,
+    /// Executable and database file of a bangdb run by the sensor itself.
+    managed: Option<(PathBuf, String)>,
     pub description: String,
 }
 
@@ -185,29 +187,15 @@ impl Store {
             .into();
         let mut store = match target {
             Target::External { url, authorization } => Store {
-                agent, description: format!("BangDB server {url}"), base: url, authorization, child: None,
+                agent, description: format!("BangDB server {url}"), base: url, authorization, child: None, managed: None,
             },
             Target::Managed { binary, database } => {
-                let token = crate::auth::new_token();
-                let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr())
-                    .map_err(|e| format!("no free local port: {e}"))?.port();
-                let mut command = Command::new(&binary);
-                command
-                    .env_remove("BANGDB_CONFIG")
-                    .env("BANGDB_DATABASE", &database)
-                    .env("BANGDB_HTTP", format!("127.0.0.1:{port}"))
-                    .env("BANGDB_PASSWORD", &token) // environment, not argv: hidden from process listings
-                    .env("BANGDB_LOG_LEVEL", "warn")
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::inherit());
-                tie_to_parent(&mut command);
-                let child = command.spawn().map_err(|e| format!("{}: {e}", binary.display()))?;
-                adopt_child(&child);
-                Store {
-                    agent, base: format!("http://127.0.0.1:{port}"), authorization: format!("Bearer {token}"),
-                    child: Some(child), description: format!("BangDB (managed) {database}"),
-                }
+                let mut store = Store {
+                    agent, base: String::new(), authorization: String::new(), child: None,
+                    description: format!("BangDB (managed) {database}"), managed: Some((binary, database)),
+                };
+                store.spawn()?;
+                store
             }
         };
         store.wait_ready()?;
@@ -215,6 +203,52 @@ impl Store {
             store.exec(sql, json!([]))?;
         }
         Ok(store)
+    }
+
+    /// Start the managed bangdb on a free local port, with a password of its own.
+    fn spawn(&mut self) -> Result<()> {
+        let Some((binary, database)) = &self.managed else { return Ok(()) };
+        let token = crate::auth::new_token();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr())
+            .map_err(|e| format!("no free local port: {e}"))?.port();
+        let mut command = Command::new(binary);
+        command
+            .env_remove("BANGDB_CONFIG")
+            .env("BANGDB_DATABASE", database)
+            .env("BANGDB_HTTP", format!("127.0.0.1:{port}"))
+            .env("BANGDB_PASSWORD", &token) // environment, not argv: hidden from process listings
+            .env("BANGDB_LOG_LEVEL", "warn")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit());
+        tie_to_parent(&mut command);
+        let child = command.spawn().map_err(|e| format!("{}: {e}", binary.display()))?;
+        adopt_child(&child);
+        self.child = Some(child);
+        self.base = format!("http://127.0.0.1:{port}");
+        self.authorization = format!("Bearer {token}");
+        Ok(())
+    }
+
+    /// After a failure: whether the database answers again. A managed bangdb that died is restarted.
+    pub fn recover(&mut self) -> Result<()> {
+        if let Some(child) = self.child.as_mut()
+            && let Ok(Some(status)) = child.try_wait() {
+                eprintln!("store: bangdb ended ({status}); restarting it");
+                let description = self.description.clone();
+                self.spawn()?;
+                let ready = self.wait_ready();
+                self.description = description;
+                return ready;
+            }
+        self.count("SELECT COUNT(*) FROM meta").map(|_| ())
+    }
+
+    #[cfg(test)]
+    pub fn kill_database(&mut self) {
+        let child = self.child.as_mut().unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     /// A throwaway in-memory database (tests).
