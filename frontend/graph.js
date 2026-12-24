@@ -26,6 +26,7 @@ class NetGraph {
     this.selectedId = null;
     this.alertAssets = new Set();
     this.hover = null;
+    this.hoverEdge = null;
     this.lastUpdate = 0;
     this.layerDirty = true;
     this.pulsing = new Set();
@@ -169,10 +170,12 @@ class NetGraph {
       let edge = nextEdges.get(key);
       if (!edge) {
         edge = this.edges.get(key) || { key, a, b, rate: 0 };
-        Object.assign(edge, { protocols: new Set(), last: 0, toB: false, toA: false, alert: false, delta: 0 });
+        Object.assign(edge, { protocols: new Set(), last: 0, toB: false, toA: false, alert: false, delta: 0, packets: 0, commands: 0 });
         nextEdges.set(key, edge);
       }
       edge.protocols.add(link.protocol);
+      edge.packets += link.packets;
+      edge.commands += link.commands || 0;
       edge.last = Math.max(edge.last, Date.parse(link.last_seen) || 0);
       if (src === a) edge.toB = true; else edge.toA = true;
       if (alertPairs.has(`${link.source}|${link.target}`) || alertPairs.has(`${link.target}|${link.source}`)) edge.alert = true;
@@ -193,6 +196,7 @@ class NetGraph {
     for (const key of this.edges.keys()) if (!nextEdges.has(key)) structural = true;
     for (const key of nextEdges.keys()) if (!this.edges.has(key)) structural = true;
     this.edges = nextEdges;
+    if (this.hoverEdge && nextEdges.get(this.hoverEdge.key) !== this.hoverEdge) { this.hoverEdge = null; this.tooltip.hidden = true; }
 
     this.nodeList = [...this.nodes.values()];
     this.nodeList.forEach((n) => { n.degree = 0; });
@@ -647,6 +651,19 @@ class NetGraph {
 
   hoverAt(p) {
     const node = this.nodeAt(p.x, p.y);
+    const edge = node ? null : this.edgeAt(p.x, p.y);
+    if (edge !== this.hoverEdge) {
+      this.hoverEdge = edge;
+      this.layerDirty = true;
+      this.scheduleFrame();
+      if (edge) this.describeEdge(edge); else if (!node) this.tooltip.hidden = true;
+    }
+    if (edge) {
+      this.hover = null;
+      this.canvas.style.cursor = "help";
+      this.placeTooltip(p);
+      return;
+    }
     this.canvas.style.cursor = node ? "pointer" : "grab";
     if (node === this.hover) { if (node) this.placeTooltip(p); return; }
     this.hover = node;
@@ -685,6 +702,41 @@ class NetGraph {
     this.placeTooltip(p);
   }
 
+  /** The link within a few pixels of a screen position. Very large maps are left out. */
+  edgeAt(sx, sy) {
+    if (this.edgeList.length > 4000) return null;
+    const { k, x: tx, y: ty } = this.view;
+    let best = null, nearest = 6;
+    for (const e of this.edgeList) {
+      const ax = e.na.x * k + tx, ay = e.na.y * k + ty, bx = e.nb.x * k + tx, by = e.nb.y * k + ty;
+      if (sx < Math.min(ax, bx) - 6 || sx > Math.max(ax, bx) + 6 || sy < Math.min(ay, by) - 6 || sy > Math.max(ay, by) + 6) continue;
+      const dx = bx - ax, dy = by - ay;
+      const t = Math.min(1, Math.max(0, ((sx - ax) * dx + (sy - ay) * dy) / Math.max(1, dx * dx + dy * dy)));
+      const distance = Math.hypot(sx - ax - t * dx, sy - ay - t * dy);
+      if (distance < nearest) { nearest = distance; best = e; }
+    }
+    return best;
+  }
+
+  /** What runs over a link: who asks whom, protocols, volume, commands. */
+  describeEdge(edge) {
+    const line = (tag, text, cls) => {
+      const el = document.createElement(tag);
+      el.textContent = text;
+      if (cls) el.className = cls;
+      return el;
+    };
+    const arrow = edge.toA && edge.toB ? "↔" : edge.toB ? "→" : "←";
+    const rate = edge.rate < 10 ? edge.rate.toFixed(1) : Math.round(edge.rate).toLocaleString();
+    this.tooltip.replaceChildren(
+      line("strong", `${edge.na.label} ${arrow} ${edge.nb.label}`),
+      line("span", [...edge.protocols].slice(0, 8).join(", "), "mono"),
+      line("span", `${edge.packets.toLocaleString()} packets${edge.rate ? ` · ${rate} pkt/s` : ""}`),
+      ...(edge.commands ? [line("span", `${edge.commands.toLocaleString()} device-changing commands`)] : []),
+      ...(edge.alert ? [line("span", "⚠ Open alert", "warn")] : []));
+    this.tooltip.hidden = false;
+  }
+
   placeTooltip(p) {
     const w = this.tooltip.offsetWidth, h = this.tooltip.offsetHeight;
     this.tooltip.style.left = `${Math.min(this.width - w - 6, p.x + 14)}px`;
@@ -692,6 +744,11 @@ class NetGraph {
   }
 
   hideTooltip() {
+    if (this.hoverEdge) {
+      this.hoverEdge = null;
+      this.layerDirty = true;
+      this.scheduleFrame();
+    }
     if (!this.tooltip.hidden) {
       this.tooltip.hidden = true;
       this.hover = null;
@@ -828,7 +885,7 @@ class NetGraph {
         * (e.cross && !e.alert && !(focus && related) ? 0.6 : 1);
       const tier = NetGraph.tier(e.rate);
       const color = e.alert ? C.red : active ? NetGraph.HEAT[tier] : C.edge;
-      const strands = e.alert ? 2 : active ? Math.min(5, Math.round(1.2 + tier * 0.9)) : 1;
+      const strands = (e.alert ? 2 : active ? Math.min(5, Math.round(1.2 + tier * 0.9)) : 1) + (e === this.hoverEdge ? 2 : 0);
       const line = path(`L${color}|${alpha}`, { stroke: color, alpha, width: 1 });
       const ax = a.x * S + ox, ay = a.y * S + oy, bx = b.x * S + ox, by = b.y * S + oy;
       const dx = bx - ax, dy = by - ay, len = Math.max(1, Math.hypot(dx, dy));
@@ -849,13 +906,14 @@ class NetGraph {
     ectx.setTransform(dpr * k, 0, 0, dpr * k, dpr * tx, dpr * ty);
     // Protocol labels: for the selected asset's links, or everywhere once zoomed in.
     if (focus || (k > 1.1 && this.edgeList.length < 400)) {
-      ectx.font = "9px Consolas, 'Courier New', monospace";
+      // Never under 9 px on screen: unreadable names are only clutter.
+      ectx.font = `${9 / Math.min(1, k)}px Consolas, 'Courier New', monospace`;
       ectx.textAlign = "center";
       ectx.fillStyle = C.edgeLabel;
       for (const e of this.edgeList) {
         if (!e.label || (!visible(e.na) && !visible(e.nb))) continue;
-        if (focus && e.na !== focus && e.nb !== focus) continue;
-        ectx.fillText(e.label, (e.na.x + e.nb.x) / 2, (e.na.y + e.nb.y) / 2 - 5);
+        if (focus && ((e.na !== focus && e.nb !== focus) || (k < 1 && neighbours.size > 12))) continue;
+        ectx.fillText(e.label, (e.na.x + e.nb.x) / 2, (e.na.y + e.nb.y) / 2 - 5 / Math.min(1, k));
       }
     }
 
@@ -902,6 +960,37 @@ class NetGraph {
         nctx.font = "8px 'Segoe UI', 'Malgun Gothic', sans-serif";
         for (const n of drawn) nctx.fillText(n.sub, n.x, n.y + 31 + 20 * n.scale);
       }
+    } else {
+      this.nameLandmarks(nctx, drawn, neighbours, focus);
+    }
+  }
+
+  /**
+   * Zoomed out, names under every node would be unreadable. The ones that help to find one's way get
+   * theirs at normal size: the selected asset and its peers, or else the most connected assets, as
+   * far as there is room.
+   */
+  nameLandmarks(ctx, drawn, neighbours, focus) {
+    const { view: { k, x: tx, y: ty }, dpr } = this;
+    const chosen = focus ? [focus, ...[...neighbours].sort((a, b) => b.degree - a.degree)]
+      : drawn.filter((n) => n.degree > 2).sort((a, b) => b.degree - a.degree);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.font = "11px Consolas, 'Courier New', monospace";
+    ctx.textAlign = "center";
+    ctx.lineJoin = "round";
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "#0f1828";
+    ctx.fillStyle = "#dce5f2";
+    const taken = [];
+    for (const n of chosen.slice(0, 40)) {
+      const x = n.x * k + tx, y = n.y * k + ty + 26 * n.scale * k + 11;
+      const half = ctx.measureText(n.label).width / 2 + 3;
+      if (x - half < 0 || x + half > this.width || y > this.height) continue;
+      if (taken.some((b) => Math.abs(b.x - x) < b.half + half && Math.abs(b.y - y) < 13)) continue;
+      taken.push({ x, y, half });
+      ctx.strokeText(n.label, x, y);
+      ctx.fillText(n.label, x, y);
+      if (taken.length >= 14) break;
     }
   }
 

@@ -149,7 +149,9 @@
       </section>
 
       <nav class="section-nav" aria-label="Dashboard sections">
+        <a href="#section-activity">Activity</a>
         <a href="#section-topology">Topology</a>
+        <a href="#section-insights">Insights</a>
         <a href="#section-vulns">Vulnerabilities <span id="nav-vuln-count" class="nav-badge">0</span></a>
         <a href="#section-external">External <span id="nav-ext-count" class="nav-badge">0</span></a>
         <a href="#section-alerts">Alerts <span id="nav-alert-count" class="nav-badge">0</span></a>
@@ -182,6 +184,22 @@
           <strong id="stat-alerts">0</strong>
           <span class="stat-foot"><span id="stat-alerts-high">0</span> High / Critical</span>
         </article>
+      </section>
+
+      <section id="section-activity" class="alerts-panel activity-panel">
+        <div class="panel-heading">
+          <div>
+            <h2>Activity</h2>
+            <p id="activity-info">Traffic, commands that change a device, and detections over time.</p>
+          </div>
+          <div class="alert-filters">
+            <select id="activity-range" aria-label="Time range"><option value="last:3600000">Last hour</option></select>
+            <button id="activity-table-toggle" class="button ghost compact-btn" type="button" aria-pressed="false" title="Show the numbers behind the chart">Table</button>
+          </div>
+        </div>
+        <div id="activity-chart" class="activity-chart"></div>
+        <p class="chart-hint">Click a column to list its alerts · Drag to zoom in · Brighter detections: more of them · Empty: not observed</p>
+        <div id="activity-table" class="table-wrap activity-table" hidden></div>
       </section>
 
       <section id="section-topology" class="workspace">
@@ -280,6 +298,50 @@
         </aside>
       </section>
 
+      <section id="section-insights" class="insight-grid" aria-label="Rankings">
+        <article class="insight-card">
+          <h2>Protocols</h2>
+          <p>Share of packets · click to filter the map</p>
+          <div id="insight-protocols" class="bar-list"></div>
+        </article>
+        <article class="insight-card">
+          <h2>Command Senders</h2>
+          <p>Requests that change a device: writes, control, program, configuration</p>
+          <div id="insight-commands" class="bar-list"></div>
+          <small id="insight-commands-more"></small>
+        </article>
+        <article class="insight-card">
+          <h2>Alert Sources</h2>
+          <p class="severity-legend">Open alerts:
+            <span><i class="severity-critical"></i>Critical</span><span><i class="severity-high"></i>High</span><span><i class="severity-medium"></i>Medium</span><span><i class="severity-low"></i>Low</span></p>
+          <div id="insight-alerts" class="bar-list"></div>
+          <small id="insight-alerts-more"></small>
+        </article>
+        <article class="insight-card">
+          <h2>Assets at Risk</h2>
+          <p>Vulnerability risk score, of 10</p>
+          <div id="insight-risk" class="bar-list"></div>
+          <small id="insight-risk-more"></small>
+        </article>
+      </section>
+
+      <section id="section-matrix" class="alerts-panel matrix-panel">
+        <div class="panel-heading">
+          <div>
+            <h2>Communication Matrix</h2>
+            <p id="matrix-info">Who starts conversations with whom.</p>
+          </div>
+          <div class="alert-filters">
+            <span class="matrix-legend" aria-hidden="true">1 <i class="matrix-ramp"></i> <span id="matrix-most"></span> <b class="matrix-alert"></b> Open alert</span>
+            <select id="matrix-metric" aria-label="What the matrix counts">
+              <option value="packets">All Traffic</option>
+              <option value="commands">Commands Only</option>
+            </select>
+          </div>
+        </div>
+        <div id="matrix-body" class="matrix-wrap"></div>
+      </section>
+
       <section id="section-vulns" class="alerts-panel vuln-panel">
         <div class="panel-heading">
           <div>
@@ -339,6 +401,7 @@
             <p>Detects risky industrial commands (Policy), baseline deviations, statistical/process anomalies, and risky external links.</p>
           </div>
           <div class="alert-filters">
+            <button id="alert-time" class="chip active" type="button" title="Show alerts of any time" hidden></button>
             <input id="alert-search" class="compact-search" type="search" placeholder="Filter alerts…" autocomplete="off">
             <select id="alert-severity" aria-label="Alert severity filter">
               <option value="">All Severities</option>
@@ -532,6 +595,8 @@
       <div id="toast-container" class="toast-container" aria-live="polite"></div>
     </main>
     <script src="/assets/graph.js" defer></script>
+    <script src="/assets/charts.js" defer></script>
+    <script src="/assets/insights.js" defer></script>
     <script src="/assets/app.js" defer></script>
   </body>
 </html>

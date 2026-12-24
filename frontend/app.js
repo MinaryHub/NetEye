@@ -288,6 +288,7 @@ function render(snapshot) {
   renderTopologyAndInventory(snapshot, fresh);
   renderAlerts(snapshot.alerts || []);
   renderExternal(snapshot);
+  renderInsights();
 }
 
 function renderStatus(sensor) {
@@ -314,7 +315,16 @@ function renderStatus(sensor) {
   pill.title = notes.join(" · ");
 }
 
+// A small capture is analyzed between two snapshots, so its end shows in the result, not in "running".
+let importSeen;
+let importIsOurs = false;
 function renderImport(state, discover) {
+  const finished = state.last_result?.finished ?? null;
+  if (importSeen !== undefined && finished !== importSeen && importIsOurs) {
+    importIsOurs = false;
+    activityImportFinished();
+  }
+  importSeen = finished;
   const el = document.getElementById("import-status");
   const btn = document.getElementById("btn-discover");
   const emptyBtn = document.getElementById("btn-empty-discover");
@@ -395,13 +405,21 @@ function formatValue(v) {
 function pointsDetail(asset) {
   const points = asset.points || [];
   if (!points.length) return "";
-  const rows = points.slice(0, 15).map((p) => {
+  // Values outside what was learned come first, so they are never cut off.
+  const ordered = [...points].sort((a, b) => isOutsideLearned(b) - isOutsideLearned(a));
+  const width = Math.max(160, Math.min(420, assetDetail.clientWidth - 34));
+  const rows = ordered.slice(0, 15).map((p) => {
+    const outside = isOutsideLearned(p);
+    const trend = trendFor(asset, p);
+    const chart = trend ? trendChart(p, trend, width, 40, outside) : "";
     const learned = p.learned === 0 ? "Not learned"
       : p.stateful ? `Learned states {${(p.states || []).map(formatValue).join(", ")}}`
       : `Learned range ${formatValue(p.min)} ~ ${formatValue(p.max)}`;
     const kind = p.kind === "read" ? "Measure" : "Write";
     return `<li><span class="point-kind ${p.kind === "read" ? "read" : "write"}">${kind}</span> <b class="mono">${escapeHtml(p.point)}</b> = <span class="mono">${formatValue(p.last)}</span>
-      <small>${escapeHtml(p.protocol)} · ${kind} ×${p.writes.toLocaleString()} · ${escapeHtml(learned)}</small></li>`;
+      ${outside ? '<span class="point-outside">⚠ Outside learned</span>' : ""}
+      ${chart ? `<div class="point-course" data-course="${escapeHtml(`${p.protocol}|${p.point}|${p.kind}`)}">${chart}</div>` : ""}
+      <small>${chart ? `${escapeHtml(spanText(trend.bins[0][0], trend.bins[trend.bins.length - 1][0]))} · ` : ""}${escapeHtml(p.protocol)} · ${kind} ×${p.writes.toLocaleString()} · ${escapeHtml(learned)}</small></li>`;
   }).join("");
   const more = points.length > 15 ? `<small class="more">+${points.length - 15} more points</small>` : "";
   return `<div class="detail-item"><span>Process Points (Writes &amp; Measurements)</span><ul class="point-list">${rows}</ul>${more}</div>`;
@@ -692,6 +710,7 @@ function renderAlerts(alerts) {
     if (!showAcked.checked && a.status !== "new") return false;
     if (source && a.source !== source) return false;
     if (severity && a.severity !== severity) return false;
+    if (alertTime && !(Date.parse(a.first_seen) < alertTime.to && Date.parse(a.last_seen) >= alertTime.from)) return false;
     if (query) {
       const hay = `${a.title || ""} ${a.protocol || ""} ${a.operation || ""} ${labelOf(a.src)} ${a.dst ? labelOf(a.dst) : ""}`.toLowerCase();
       if (!hay.includes(query)) return false;
@@ -704,7 +723,8 @@ function renderAlerts(alerts) {
     ackVisibleBtn.textContent = visibleOpenAlerts.length ? `Ack Visible (${visibleOpenAlerts.length})` : "Ack Visible";
   }
   if (rows.length === 0) {
-    setHtml(alertsBody, `<tr><td colspan="8" class="empty-row">No alerts to display.</td></tr>`);
+    setHtml(alertsBody, `<tr><td colspan="8" class="empty-row">${alertTime && !showAcked.checked
+      ? "No open alerts in this period. Turn on “Show Acknowledged” to see the others." : "No alerts to display."}</td></tr>`);
     return;
   }
   setHtml(alertsBody, rows.slice(0, 200).map((a) => {
@@ -810,7 +830,7 @@ document.addEventListener("click", async (event) => {
   }
   const target = event.target.closest("[data-id]");
   if (target) {
-    selectAsset(target.dataset.id, { focusMap: Boolean(target.closest("table")) });
+    selectAsset(target.dataset.id, { focusMap: Boolean(target.closest("table, [data-show-on-map]")) });
   }
 });
 
@@ -836,7 +856,7 @@ ackVisibleBtn?.addEventListener("click", async () => {
   try {
     const query = alertSearch ? alertSearch.value.trim() : "";
     let acked = 0;
-    if (!query) {
+    if (!query && !alertTime) {
       const res = await api("/api/alerts/ack-all", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -907,12 +927,14 @@ async function uploadPcapFile(file) {
   status.textContent = `Uploading ${file.name}…`;
   status.className = "import-status running";
   showToast(`Uploading ${file.name} for analysis…`, "info");
+  importIsOurs = true;
   const response = await api("/api/pcap", {
     method: "POST",
     headers: { "Content-Type": "application/octet-stream", "X-Filename": encodeURIComponent(file.name) },
     body: file,
   });
   if (!response.ok) {
+    importIsOurs = false;
     const detail = await response.json().catch(() => ({}));
     status.textContent = `Upload failed: ${detail.detail || response.status}`;
     status.className = "import-status error";
@@ -1637,6 +1659,7 @@ async function start() {
     document.getElementById("capture-interface").textContent = `Server connection error: ${error.message}`;
   });
   connect();
+  startInsights();
   if (can("admin")) {
     loadAdmin();
     setInterval(loadAdmin, 15000);
