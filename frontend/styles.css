@@ -105,6 +105,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .status-dot { width: 7px; height: 7px; border-radius: 50%; background: #627087; }
 .status-online .status-dot { background: var(--cyan); box-shadow: 0 0 10px rgba(69, 214, 203, .8); }
 .status-error .status-dot { background: #ff7770; }
+.status-pill.status-warning { color: #f2d06b; border-color: rgba(242, 208, 107, .3); }
+.status-warning .status-dot { background: #f2d06b; }
 
 main { margin: 0 auto; padding: 28px clamp(16px, 2vw, 32px) 24px; }
 .page-heading { display: flex; justify-content: space-between; align-items: end; margin-bottom: 23px; }

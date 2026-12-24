@@ -436,7 +436,7 @@ impl AppState {
             sensor["interface"] = interface.clone().map(Value::from).unwrap_or(Value::Null);
             sensor["enabled"] = false.into();
             sensor["error"] = Value::Null;
-            for key in ["received", "dropped", "last_packet", "silent"] {
+            for key in ["received", "dropped", "last_packet", "silent", "link_down"] {
                 sensor[key] = Value::Null;
             }
         }
@@ -737,6 +737,8 @@ async fn stream(mut socket: WebSocket, s: Arc<AppState>, token: String) {
 
 /// Without a single packet for this long, the mirror port or cable is suspect.
 const SILENT_AFTER: Duration = Duration::from_secs(60);
+/// The same when the system reports that the link is down (short: a switch restarting its port).
+const LINK_DOWN_AFTER: Duration = Duration::from_secs(5);
 const RETRY_FIRST: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(60);
 /// Share of packets lost over a reporting period that deserves an alert.
@@ -758,6 +760,7 @@ struct CaptureSink {
     last_packet_ms: i64,
     any_packet: bool,
     silent: bool,
+    last_look: Instant,
     /// Counters published last, and at the start of the current drop period.
     published: (u32, u32),
     period: (Instant, u32, u32),
@@ -768,7 +771,7 @@ impl CaptureSink {
         let now = Instant::now();
         CaptureSink {
             state, interface, generation, arena: Vec::with_capacity(4 << 20), batch: Vec::with_capacity(1024),
-            last_flush: now, started: false, last_packet: now, last_packet_ms: 0, any_packet: false, silent: false,
+            last_flush: now, started: false, last_packet: now, last_packet_ms: 0, any_packet: false, silent: false, last_look: now,
             published: (0, 0), period: (now, 0, 0),
         }
     }
@@ -843,13 +846,23 @@ impl crate::live::Sink for CaptureSink {
 
     fn idle(&mut self) {
         self.flush();
-        if !self.silent && self.last_packet.elapsed() >= SILENT_AFTER {
+        let quiet = self.last_packet.elapsed();
+        if self.silent || quiet < LINK_DOWN_AFTER || self.last_look.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.last_look = Instant::now();
+        let link_down = crate::live::link_down(&self.interface);
+        if link_down || quiet >= SILENT_AFTER {
             self.silent = true;
-            self.status(|s| s["silent"] = true.into());
+            self.status(|s| {
+                s["silent"] = true.into();
+                s["link_down"] = link_down.into();
+            });
             // An interface that never delivered anything is a matter of setup, shown as status only.
             if self.any_packet {
                 self.alert("high", "No traffic on the capture interface", vec![
-                    ("silent_seconds".into(), self.last_packet.elapsed().as_secs().into()),
+                    ("cause".into(), if link_down { "link down" } else { "no packets" }.into()),
+                    ("silent_seconds".into(), quiet.as_secs().into()),
                     ("last_packet".into(), crate::engine::iso(self.last_packet_ms).into())]);
             }
         }
@@ -858,12 +871,10 @@ impl crate::live::Sink for CaptureSink {
     fn counters(&mut self, received: u32, dropped: u32) {
         if (received, dropped) != self.published {
             self.published = (received, dropped);
-            if self.state.capture_current(self.generation) {
-                // No invalidation: packets change the engine anyway, and that refreshes the snapshot.
-                let mut s = self.state.sensor.lock();
+            self.status(|s| {
                 (s["received"], s["dropped"]) = (received.into(), dropped.into());
                 s["last_packet"] = if self.any_packet { crate::engine::iso(self.last_packet_ms).into() } else { Value::Null };
-            }
+            });
         }
         let (since, r0, d0) = self.period;
         if since.elapsed() >= DROP_PERIOD {

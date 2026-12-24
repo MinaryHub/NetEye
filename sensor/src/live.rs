@@ -157,6 +157,14 @@ pub fn capture(interface: &str, stop: &AtomicBool, sink: &mut impl Sink) -> Resu
             close(handle);
             return Err(failed(if message.is_empty() { format!("cannot open {interface}") } else { message }));
         }
+        // On Linux a blocking read returns only once packets arrive, whatever the timeout says: the
+        // last packets of a burst and a stop request would wait for the next one.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let descriptor = {
+            let set_nonblock = sym!("pcap_setnonblock", unsafe extern "C" fn(*mut Pcap, c_int, *mut c_char) -> c_int);
+            let selectable = sym!("pcap_get_selectable_fd", unsafe extern "C" fn(*mut Pcap) -> c_int);
+            if set_nonblock(handle, 1, errbuf.as_mut_ptr()) == 0 { Some(selectable(handle)) } else { None }
+        };
         let link = datalink(handle) as u32;
         if !crate::pcap::supported(link) {
             close(handle);
@@ -185,6 +193,10 @@ pub fn capture(interface: &str, stop: &AtomicBool, sink: &mut impl Sink) -> Resu
                 0 => {
                     quiet = true;
                     sink.idle();
+                    #[cfg(any(target_os = "linux", target_os = "android"))]
+                    if let Some(descriptor) = descriptor {
+                        wait_readable(descriptor);
+                    }
                 }
                 _ => {
                     outcome = Err(failed(last_error()));
@@ -202,4 +214,25 @@ pub fn capture(interface: &str, stop: &AtomicBool, sink: &mut impl Sink) -> Resu
         close(handle);
         outcome
     }
+}
+
+/// Waits up to 100 ms for packets.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn wait_readable(descriptor: c_int) {
+    let pause = Duration::from_millis(100);
+    if descriptor < 0 {
+        return std::thread::sleep(pause / 10); // this kind of device cannot be waited for
+    }
+    let mut poll = libc::pollfd { fd: descriptor, events: libc::POLLIN, revents: 0 };
+    // SAFETY: one valid pollfd; the descriptor belongs to the open capture handle.
+    unsafe { libc::poll(&mut poll, 1, pause.as_millis() as c_int) };
+    if poll.revents & !libc::POLLIN != 0 {
+        std::thread::sleep(pause); // link down or gone: the next read tells which
+    }
+}
+
+/// The interface is switched off or has no cable. False when the system does not say.
+pub fn link_down(interface: &str) -> bool {
+    cfg!(any(target_os = "linux", target_os = "android")) && !interface.contains(['/', '.'])
+        && std::fs::read_to_string(format!("/sys/class/net/{interface}/operstate")).is_ok_and(|s| s.trim() == "down")
 }

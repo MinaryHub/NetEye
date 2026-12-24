@@ -79,9 +79,11 @@ NetEye는 Nozomi Guardian, Claroty CTD와 같은 계열의 **수동형(passive) 
 | PROFINET | DCP Identify(스테이션 이름, 모델, 벤더, IP), DCP Set(IP·이름 변경, 공장 초기화), RT 주기 I/O |
 | Mitsubishi SLMP/MC (3E 바이너리) | Remote RUN/STOP/RESET, 읽기/쓰기, CPU 모델 (내용 기반 탐지라 포트와 무관) |
 | CC-Link IE (Ethertype 0x890F), CC-Link IE Field Basic | 탐지 |
+| BACnet/IP | 서비스 전체(읽기·쓰기, Reinitialize Device, Device Communication Control, Life Safety, 파일·객체 변경, BBMD 테이블 변경), I-Am과 속성 읽기로 벤더·모델·펌웨어 식별, 현재값(Present_Value) 학습, 라우터 뒤 장비 구분 |
+| Omron FINS (UDP·TCP 9600) | RUN/STOP, 강제 설정, 프로그램·파라미터 영역 쓰기, 파일 명령, 메모리 읽기/쓰기, 컨트롤러 모델·버전 |
 | OPC UA | 메시지 종류, 보안 정책 None 사용 시 경고 |
 | LLDP | 시스템 이름, 설명, 관리 IP |
-| EtherCAT, POWERLINK, BACnet/IP, Omron FINS, HART-IP, CODESYS, GE SRTP 등 | Ethertype 또는 포트로 탐지 |
+| EtherCAT, POWERLINK, HART-IP, CODESYS, GE SRTP 등 | Ethertype 또는 포트로 탐지 |
 
 DeviceNet과 기존 CC-Link 필드버스는 이더넷이 아니라 CAN·RS-485 위에서 동작하므로 스위치 미러 포트에 나타나지
 않습니다. 보려면 필드버스 탭이나 게이트웨이가 필요하고, 상위의 EtherNet/IP·CIP 트래픽으로 간접 관찰할 수 있습니다.
@@ -168,6 +170,20 @@ $env:NETEYE_INTERFACE = "\Device\NPF_{...}"      # 리눅스: export NETEYE_INTE
 
 캡처 라이브러리는 실행할 때 불러옵니다. 라이브러리가 없어도 센서는 실행되며 PCAP 분석만 가능하고, 이유는
 대시보드에 표시됩니다. 캡처는 64MB 커널 버퍼를 쓰고 패킷을 묶음 단위로 엔진에 반영합니다.
+
+캡처가 멈춘 줄 모르고 지나가지 않도록 센서가 스스로 확인하고, 대시보드 상태 표시와 경고(SIEM `NE-SENSOR-HEALTH`)로
+알립니다.
+
+| 상황 | 동작 |
+|---|---|
+| 인터페이스 오류·사라짐, 시작할 때 아직 없음 | 오류를 표시하고 5초부터 최대 60초 간격으로 다시 연결. 캡처 중이었다면 경고(높음) |
+| 60초 동안 패킷이 전혀 없음 | "No Traffic" 표시와 경고(높음). 리눅스는 링크가 끊기면 5초 뒤 "Link Down"으로 알림. 시작 후 한 번도 패킷이 없었다면 표시만 함 |
+| 30초 동안 패킷의 1% 이상을 놓침 | 경고(보통). 놓친 수는 상태 줄에 표시 |
+
+### 캡처 파일 형식
+
+pcap과 pcapng을 읽습니다. 이더넷 외에 리눅스 `any` 인터페이스(SLL, SLL2), IP만 담긴 캡처(VPN 터널 등), 루프백,
+netANALYZER 탭 형식도 지원합니다. 중간에 잘린 파일은 읽을 수 있는 곳까지 분석하고 그 사실을 표시합니다.
 
 ### 명령줄
 
@@ -279,6 +295,22 @@ neteye bench <pcap 파일 또는 폴더> --repeat 50       # 처리량 벤치마
 API: `GET /api/baseline`, `POST /api/baseline/mode` (`{"mode": "learning"|"detecting", "hours": 24, "reset": false}`),
 `POST /api/alerts/{id}/learn`, `POST /api/alerts/{id}/ack`
 
+### 네트워크 공격 탐지
+
+학습 여부와 관계없이 패킷에서 바로 판단합니다(네트워크 카드 변경만 탐지 모드에서).
+
+| 경고 | 조건 | 심각도 |
+|---|---|---|
+| ARP 스푸핑 또는 IP 중복 | 두 네트워크 카드가 같은 IP를 번갈아 주장함. VRRP·HSRP·GLBP·CARP 가상 주소와 티밍은 제외 | 높음 |
+| IP가 다른 네트워크 카드로 이동 | 이전 카드가 사라지고 새 카드가 1분 넘게 그 IP를 씀 (장비 교체 또는 위장) | 보통 |
+| 포트 스캔 | 5분 안에 한 장비의 포트 20개 이상에 연결 실패, 또는 50개 이상 시도 | 높음 |
+| 네트워크 스윕 | 5분 안에 같은 포트로 장비 20대 이상, 또는 쓰지 않는 주소 40개 이상에 ARP 요청 | 높음 |
+
+- 센서가 직접 실행한 **Scan LAN**은 경고하지 않습니다. 전에 연결된 적 있는 서비스가 꺼져서 생긴 실패는 세지 않습니다.
+- 느린 스캔(5분에 20개 미만)은 이 조건에 걸리지 않습니다. 탐지 모드에서는 새로운 통신으로 경고합니다.
+- 서로 분리된 셀이 같은 IP 대역을 쓰고 그 미러 트래픽을 센서 하나로 모으면 IP 중복으로 보일 수 있습니다. VLAN이
+  다르면 구분합니다.
+
 ## 외부(인터넷) 통신 분석
 
 센서는 내부망과 인터넷 사이의 대화를 따로 추적합니다. 누가 연결을 열었는지(TCP SYN), 어떤 서비스 포트인지,
@@ -331,6 +363,9 @@ BangDB가 다른 언어용으로 제공하는 HTTP/JSON API를 사용합니다.
   나눠서 보냅니다.
 - **내구성**: 센서(와 BangDB)를 정상 종료 없이 강제 종료한 뒤 다시 시작해, 자산·통신·경고·베이스라인·계정·감사
   로그가 모두 그대로 복구되는 것을 확인했습니다.
+- **종료**: Ctrl-C뿐 아니라 서비스 관리자의 종료 요청(SIGTERM)에도 마지막 변경까지 저장한 뒤 끝냅니다.
+- **데이터베이스 장애**: 저장에 실패하면 결과를 메모리에 두고 경고하며, 5초마다 다시 시도해 복구되면 모두 저장합니다.
+  관리 모드의 BangDB가 죽으면 센서가 다시 시작합니다.
 - BangDB 파일은 한 번에 한 프로세스만 열 수 있습니다. `neteye user …`는 센서를 멈춘 뒤 실행하거나, 계정은
   대시보드에서 관리하세요.
 
@@ -363,6 +398,8 @@ $env:NETEYE_SYSLOG_FORMAT = "cef"
 | `NE-ANOMALY-SILENCE`, `NE-ANOMALY-VOLUME`, `NE-ANOMALY-INTERVAL` | 통계적 이상 (통신 중단, 트래픽 급증, 폴링 주기 변화) | 위와 같음 |
 | `NE-PROCESS-RANGE`, `NE-PROCESS-STATE`, `NE-PROCESS-NEWPOINT` | 공정 값 이상 (범위 이탈, 새 상태값, 학습되지 않은 주소) | 위와 같음 |
 | `NE-MEASURE-RANGE`, `NE-MEASURE-STATE` | 측정값 이상 (범위 이탈, 미학습 상태값) | 위와 같음 |
+| `NE-NET-ARPSPOOF`, `NE-NET-MACMOVE`, `NE-NET-SCAN`, `NE-NET-SWEEP` | 네트워크 공격 (ARP 스푸핑·IP 중복, 네트워크 카드 변경, 포트 스캔, 스윕) | 위와 같음 |
+| `NE-SENSOR-HEALTH` | 센서 상태 (캡처 중단, 트래픽 없음, 패킷 손실, 데이터베이스 응답 없음) | 위와 같음 |
 | `NE-EXT-THREAT`, `NE-EXT-ICS`, `NE-EXT-INBOUND`, `NE-EXT-OT` | 외부 통신 (위협 목록, 산업 프로토콜 인터넷 노출, 인터넷에서의 접속, OT 장비의 인터넷 통신) | 위와 같음 |
 | `NE-AUDIT-LOGIN`, `-LOGIN-FAILED`, `-LOCKOUT`, `-DENIED`, `-CHANGE` | 로그인, 계정 잠금, 권한 부족으로 거부된 요청, 설정 변경 | 1 / 5 / 8 / 5 / 3 |
 
@@ -418,8 +455,8 @@ neteye user del alice
 - 허용된 `Host` 이름으로 온 요청에만 응답해 DNS 리바인딩을 막습니다. `Origin`이 다른 사이트인 요청은 거부해
   CSRF와 크로스 사이트 WebSocket 탈취를 막습니다.
 - API 응답은 `Cache-Control: no-store`이고, 정적 파일은 매번 서버에 재검증하므로 업그레이드 후 예전
-  JavaScript·CSS가 쓰이는 일이 없습니다. 모든 응답에 `nosniff`, `X-Frame-Options: DENY`, `no-referrer`
-  헤더를 붙입니다.
+  JavaScript·CSS가 쓰이는 일이 없습니다. 모든 응답에 `nosniff`, `X-Frame-Options: DENY`, `no-referrer`,
+  `Content-Security-Policy` 헤더를 붙입니다. 이 정책 때문에 대시보드 자체 파일이 아닌 스크립트는 실행되지 않습니다.
 
 센서 자체는 HTTP로만 제공합니다. 원격에서 접속하려면 TLS 리버스 프록시를 앞에 두고 `NETEYE_ALLOWED_HOSTS`와
 `NETEYE_COOKIE_SECURE=1`을 설정하세요.
@@ -501,10 +538,12 @@ POWERLINK 등, 프레임 평균 218바이트)를 메모리에서 재생해 측�
 ```
 sensor/                  Rust 센서 (제품 본체)
   src/decode.rs          이더넷/VLAN/IPv4/TCP/UDP/ARP 제로카피 디코더
-  src/dissect/           프로토콜 DPI (modbus, iso_tsap = S7/MMS, enip, power = DNP3/104, layer2, misc)
+  src/stream.rs          나뉜 산업 프로토콜 메시지의 TCP 재조립, IPv4 단편 재조립
+  src/dissect/           프로토콜 DPI (modbus, iso_tsap = S7/MMS, enip, power = DNP3/104, bacnet, omron, layer2, misc)
   src/engine.rs          자산 식별, MAC↔IP 병합, 통신, 경고, 스냅숏
   src/baseline.rs        학습/탐지 모드와 자산·통신·명령 베이스라인
   src/profile.rs         통신별 통계 프로파일(분당 트래픽, 요청 주기)과 포인트별 공정 값 학습·이상 판단
+  src/netwatch.rs        ARP 스푸핑, 포트 스캔, 스윕 탐지
   src/vulns.rs           취약점 매칭 (버전 범위, 제품군, 위험도)
   src/storage.rs         BangDB HTTP API를 통한 저장 (관리 모드 자식 프로세스 또는 외부 서버)
   src/siem.rs            syslog(RFC 5424) 전송, CEF/JSON, UDP/TCP, 대상별 대기열
@@ -525,7 +564,7 @@ REST/WebSocket API와 대시보드는 이전과 같습니다. Python 버전을 �
 ## 검증
 
 ```powershell
-cd sensor; cargo test --release                       # 테스트 84개: 동작, 요청 검사, 계정, BangDB 저장, SIEM, 통계·공정 값·측정값 이상 탐지
+cd sensor; cargo test --release                       # 테스트 119개: 동작, 재조립, 요청 검사, 계정, BangDB 저장, SIEM, 통계·공정 값·측정값 이상 탐지
                                                       # (저장 테스트는 실제 인메모리 bangdb를 띄우므로 먼저 빌드 필요)
 python tools/differential.py <pcap 폴더> --vulndb vulndb.json   # Rust와 기준 엔진을 필드 단위로 비교
 ```
@@ -546,7 +585,10 @@ python tools/differential.py <pcap 폴더> --vulndb vulndb.json   # Rust와 기�
   이전에 로그인한 적 있는 주소에서만 시도할 수 있습니다. IPv6는 /64 단위로 셉니다.
 - 운영체제는 수동 추정입니다. 대부분 계열(Windows 10/11, Linux 등) 수준이고, 정확한 버전은 배너·User-Agent처럼
   장비가 직접 밝힐 때만 나옵니다. 컴퓨터 이름은 DHCP·NetBIOS·mDNS·LLMNR 패킷이 보일 때만 얻습니다.
-- TCP 재조립이 없습니다. 여러 세그먼트로 나뉜 PDU는 첫 세그먼트만 분석합니다.
+- TCP 재조립은 Modbus, S7·MMS, EtherNet/IP, DNP3, IEC 104, FINS, SLMP와 TLS ClientHello에만 적용합니다. 메시지
+  하나는 72KB, 동시에 추적하는 흐름은 4,096개까지이고, 그 밖의 프로토콜은 패킷 단위로 분석합니다.
+- 자산은 10만 개, 통신은 30만 개까지 추적하고 넘으면 경고합니다.
+- IPv6 통신은 분석하지 않습니다.
 - S7comm-plus V3(최신 펌웨어의 S7-1200/1500)는 암호화·무결성 보호가 되어 있어 탐지와 세션 정보만 얻을 수 있습니다.
 - 측정값은 Modbus·S7·IEC 104·CIP(Logix 심볼 태그)만 봅니다. DNP3 아날로그 입력·출력, Read Tag Fragmented(0x52),
   구조체·문자열 태그, 인스턴스 ID로 부르는 태그(심볼 인스턴스 주소)는 아직 해석하지 않으며, 값의
@@ -557,7 +599,7 @@ python tools/differential.py <pcap 폴더> --vulndb vulndb.json   # Rust와 기�
 - Siemens는 권고문을 갱신판으로 다시 발행하므로 같은 취약점이 여러 권고문 ID로 나타날 수 있습니다.
 - 통합 인증(LDAP·Active Directory)과 다중 인증(MFA)은 아직 없습니다.
 - SIEM 전송은 UDP·TCP 일반 syslog만 지원합니다. TLS(RFC 5425), RELP, 웹훅, Splunk HEC는 아직 없습니다.
-- 개발 PC에 Npcap이 없어 실시간 캡처는 아직 실제로 실행해 보지 못했습니다. 캡처 경로는 표준 libpcap API
-  (`pcap_create`, `pcap_activate`, `pcap_next_ex`)를 사용하며, 성능 측정은 PCAP 가져오기로만 했습니다.
+- 실시간 캡처는 리눅스의 가상 인터페이스에서 수신, 링크 단절, 인터페이스 제거와 재연결까지 확인했습니다. Windows의
+  Npcap과 실제 미러 포트에서는 아직 실행해 보지 못했고, 성능 측정은 PCAP 가져오기로만 했습니다.
 - 초당 약 200만 패킷(10Gbps급)을 넘으려면 AF_PACKET fanout 등으로 엔진을 코어별로 나눠야 합니다. DPI는 이미
   여러 스레드로 확장됩니다.

@@ -81,7 +81,11 @@ function assetById(id) {
   return index.get(id);
 }
 
+/** Source of alerts about the sensor itself: capture, database, limits. */
+const SENSOR_ID = "0.0.0.0";
+
 function labelOf(id) {
+  if (id === SENSOR_ID) return "Sensor";
   const asset = assetById(id);
   return asset ? asset.label : id || "-";
 }
@@ -288,15 +292,26 @@ function render(snapshot) {
 
 function renderStatus(sensor) {
   const pill = document.getElementById("sensor-status");
-  const label = sensor.error ? "Sensor Error" : sensor.enabled ? "Live Capture Active" : "Live Capture Off";
-  pill.className = `status-pill ${sensor.error ? "status-error" : sensor.enabled ? "status-online" : "status-offline"}`;
+  const [label, state] = sensor.error ? ["Sensor Error", "error"]
+    : sensor.database_down ? ["Database Unavailable", "error"]
+    : sensor.enabled && sensor.silent ? [sensor.link_down ? "Link Down" : "No Traffic", "warning"]
+    : sensor.enabled ? ["Live Capture Active", "online"] : ["Live Capture Off", "offline"];
+  pill.className = `status-pill status-${state}`;
   pill.innerHTML = `<span class="status-dot"></span>${label}`;
   const interfaceLabel = sensor.interface
     ? `Capture interface: ${sensor.interface}`
     : "Set NETEYE_INTERFACE for live capture, click Scan LAN, or upload a PCAP file";
-  document.getElementById("capture-interface").textContent = sensor.error
-    ? `${interfaceLabel} · ${sensor.error}` : interfaceLabel;
-  pill.title = sensor.error || "";
+  const notes = [];
+  if (sensor.error) notes.push(sensor.error);
+  if (sensor.database_down) notes.push("results are kept in memory until the database answers");
+  if (sensor.enabled && sensor.silent) {
+    notes.push(sensor.link_down ? "the interface has no link: check the cable" : "no packets for over a minute: check the mirror port");
+  }
+  if (sensor.enabled && sensor.dropped > 0) {
+    notes.push(`${sensor.dropped.toLocaleString()} of ${sensor.received.toLocaleString()} packets lost`);
+  }
+  document.getElementById("capture-interface").textContent = [interfaceLabel, ...notes].join(" · ");
+  pill.title = notes.join(" · ");
 }
 
 function renderImport(state, discover) {
@@ -330,7 +345,10 @@ function renderImport(state, discover) {
     el.textContent = `LAN ${r.cidr}: ${r.hosts_found} hosts, ${r.services_found} services found (${(r.duration_ms / 1000).toFixed(1)}s)`;
     el.className = "import-status";
   } else if (state.last_result) {
-    el.textContent = `${state.last_result.file}: ${state.last_result.frames.toLocaleString()} frames analyzed`;
+    const r = state.last_result;
+    el.textContent = `${r.file}: ${r.frames.toLocaleString()} frames analyzed`
+      + (r.skipped ? ` · ${r.skipped.toLocaleString()} skipped (unsupported link type)` : "")
+      + (r.incomplete ? " · file is cut short or damaged, read up to that point" : "");
     el.className = "import-status";
   } else {
     el.textContent = "";
@@ -690,13 +708,13 @@ function renderAlerts(alerts) {
     return;
   }
   setHtml(alertsBody, rows.slice(0, 200).map((a) => {
-    const cat = CATEGORY_LABEL[a.category] || a.category_label || "";
+    const cat = [CATEGORY_LABEL[a.category] || a.category_label, alertNote(a)].filter(Boolean).join(" · ");
     return `
     <tr class="${a.status === "acknowledged" ? "acked" : ""}">
       <td><span class="sev sev-${escapeHtml(a.severity)}">${escapeHtml(SEVERITY_LABEL[a.severity] || a.severity)}</span></td>
       <td><span class="src-tag src-${SOURCE_TAG[a.source] ? a.source : "policy"}">${SOURCE_TAG[a.source] || "Policy"}</span></td>
       <td><strong>${escapeHtml(a.title)}</strong>${cat ? `<small>${escapeHtml(cat)}</small>` : ""}</td>
-      <td class="mono"><a data-id="${escapeHtml(a.src)}">${escapeHtml(labelOf(a.src))}</a>${a.dst ? ` → <a data-id="${escapeHtml(a.dst)}">${escapeHtml(labelOf(a.dst))}</a>` : ""}</td>
+      <td class="mono">${a.src === SENSOR_ID ? labelOf(a.src) : `<a data-id="${escapeHtml(a.src)}">${escapeHtml(labelOf(a.src))}</a>`}${a.dst ? ` → <a data-id="${escapeHtml(a.dst)}">${escapeHtml(labelOf(a.dst))}</a>` : ""}</td>
       <td>${escapeHtml(a.protocol)}</td>
       <td class="mono">${a.count}</td>
       <td class="mono">${escapeHtml(formatTime(a.last_seen))}</td>
@@ -704,6 +722,21 @@ function renderAlerts(alerts) {
         `${a.baseline ? `<button class="ack learn" data-learn="${a.id}" title="Add this behavior to the baseline">Learn</button>` : ""}<button class="ack" data-ack="${a.id}">Ack</button>`}</td>
     </tr>`;
   }).join(""));
+}
+
+/** What a network or sensor alert is about, in one line (plain text). */
+function alertNote(alert) {
+  const d = alert.details || {};
+  const list = (items, count) => items.slice(0, 5).join(", ") + (count > 5 ? " …" : "");
+  if (d.first_mac && d.second_mac) return `${d.ip}: ${d.first_mac} and ${d.second_mac}`;
+  if (d.previous_mac && d.new_mac) return `${d.previous_mac} → ${d.new_mac}`;
+  if (d.port_count && Array.isArray(d.ports)) return `${d.port_count} ports: ${list(d.ports, d.port_count)}`;
+  if (d.host_count && Array.isArray(d.hosts)) {
+    return `${d.port ? `${d.port} on ` : ""}${d.host_count} addresses: ${list(d.hosts, d.host_count)}`;
+  }
+  if (alert.src !== SENSOR_ID) return "";
+  const lost = d.dropped ? `${d.dropped} packets lost in ${d.period_seconds} s` : "";
+  return [d.interface, d.cause, lost, d.error].filter(Boolean).join(" · ");
 }
 
 function setActiveAssetFilter(filter) {
@@ -1099,7 +1132,7 @@ function exportReport(kind) {
       "Protocol", "Operation", "Category", "Count", "Acknowledged", "First Seen", "Last Seen",
     ];
     const rows = (snap.alerts || []).map((a) => [
-      a.id, a.severity, a.source || "policy", a.title, a.src || "", a.dst || "",
+      a.id, a.severity, a.source || "policy", a.title, a.src === SENSOR_ID ? "Sensor" : a.src || "", a.dst || "",
       a.protocol || "", a.operation || "", a.category || "", a.count ?? 1,
       a.status === "acknowledged" ? "yes" : "no", a.first_seen || "", a.last_seen || "",
     ]);

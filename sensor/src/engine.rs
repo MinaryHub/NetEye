@@ -2744,7 +2744,7 @@ impl Engine {
                 (None, _) if !a.category.is_empty() => format!("NE-POLICY-{}", a.category.to_ascii_uppercase()),
                 (None, _) => "NE-POLICY".to_string(),
             };
-            let ip = |k: Option<AssetKey>| match k { Some(AssetKey::Ip(ip)) => Some(decode::ip_string(ip)), _ => None };
+            let ip = |k: Option<AssetKey>| match k { Some(AssetKey::Ip(ip)) if ip != 0 => Some(decode::ip_string(ip)), _ => None };
             let mac = |k: Option<AssetKey>| match k {
                 Some(AssetKey::Mac(m)) => Some(decode::mac_string(m)),
                 Some(k) => self.assets.get(&k).and_then(|x| x.macs.first()).map(|m| decode::mac_string(*m)),

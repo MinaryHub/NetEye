@@ -2,6 +2,28 @@
 
 All notable changes to NetEye will be documented in this file.
 
+## [Unreleased]
+### Detection
+- **Reassembly**: Industrial messages split over several TCP segments (Modbus, S7/MMS, EtherNet/IP, DNP3, IEC 104, FINS, SLMP, and the TLS ClientHello), S7 messages split over COTP packets, and IPv4 fragments are now put together before analysis. Previously a PLC Stop cut in two raised no alert. All flows and buffers are bounded.
+- **BACnet/IP and Omron FINS**: Full dissection instead of detection by port: control, program and configuration commands raise alerts, vendor/model/firmware are read, and present values or memory writes are learned.
+- **Network attacks**: New alerts for ARP spoofing or duplicate addresses, an address moving to another network card, port scans, and network sweeps (SIEM: `NE-NET-ARPSPOOF`, `NE-NET-MACMOVE`, `NE-NET-SCAN`, `NE-NET-SWEEP`). The sensor's own `Scan LAN` is not reported.
+- **DNP3**: Continuation segments are no longer read as commands, which caused false "Cold Restart" alerts.
+
+### Reliability
+- **Live capture**: An interface that fails or is not there yet is reopened automatically; before, capture ended without notice. Loss of traffic, link or packets is shown in the dashboard and raises an alert (SIEM: `NE-SENSOR-HEALTH`).
+- **Live capture on Linux**: The last packets of a burst are analysed at once instead of when the next packet arrives.
+- **Shutdown**: SIGTERM (systemd, launchd) now saves results before exit, like Ctrl-C.
+- **Database failures**: Changes that could not be written are kept and written later; a managed BangDB that died is restarted. Before, they were lost.
+- **Capture files**: Truncated files are analysed up to the damage; Linux cooked (SLL, SLL2), raw IP, loopback and netANALYZER captures are supported.
+- **Limits**: At most 100,000 assets and 300,000 links are tracked, so forged addresses cannot exhaust memory.
+
+### Security
+- **Content-Security-Policy** on every response: only the dashboard's own scripts run.
+
+### Upgrade notes
+- BACnet and FINS commands now have real names. Sites already in detection mode will see each of them once as a new command: use `Learn`, or relearn the baseline.
+- Isolated cells that reuse the same IP addresses without distinct VLANs, mirrored to one sensor, can appear as duplicate addresses.
+
 ## [0.1.6] - 2026-12-21
 ### Performance
 - **Backend Snapshot Caching & Gzip Compression**: Reused cached snapshot JSON for 10s when idle (instead of rebuilding every second), added lazy per-generation `gzip` compression (`Content-Encoding: gzip`, `Vary: Accept-Encoding`) for `/api/snapshot`, skipped `spawn_blocking` on unchanged WebSocket ticks, and eliminated redundant `AssetKey::to_string()` allocations and MAC sorting allocations in `Engine::snapshot_json`.

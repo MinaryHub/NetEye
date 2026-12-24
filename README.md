@@ -16,12 +16,14 @@
 
 ## Key Capabilities
 
-- **Industrial Protocol DPI**: Deeply dissects Modbus/TCP & Schneider UMAS, Siemens S7comm / ISO-TSAP, EtherNet/IP & CIP, DNP3, IEC 60870-5-104, IEC 61850 (GOOSE, MMS, Sampled Values), PROFINET DCP/RT, OPC UA, BACnet/IP, and Mitsubishi MELSEC.
+- **Industrial Protocol DPI**: Deeply dissects Modbus/TCP & Schneider UMAS, Siemens S7comm / ISO-TSAP, EtherNet/IP & CIP, DNP3, IEC 60870-5-104, IEC 61850 (GOOSE, MMS, Sampled Values), PROFINET DCP/RT, OPC UA, BACnet/IP, Omron FINS, and Mitsubishi MELSEC. Messages split over several TCP segments or IP fragments are reassembled first.
 - **Passive Asset & OS Identification**: Extracts vendor, model/order number, firmware, serial number, and station name directly from protocol responses, plus passive OS/hostname fingerprinting (DHCP, NetBIOS, mDNS, LLMNR, HTTP, SSH, SSDP, TCP SYN).
 - **Real-Time Network Topology**: High-FPS interactive Canvas map supporting **Subnet Groups**, **Purdue Model (L0–L5)**, and **Force-Directed** layouts with live packet flow animation.
 - **Policy, Baseline & Process-Value Anomaly Detection**:
   - Alerts immediately on risky industrial commands (PLC Stop, program download/upload, firmware updates, CIP Identity Reset, DCP Factory Reset, DNP3 Cold Restart, IEC 104 Remote Control).
   - Learns normal assets, links, commands, traffic volume/polling cadence, and **process register/tag value ranges** to catch setpoint tampering and unlearned writes.
+- **Network Attack Detection**: Reports ARP spoofing and duplicate addresses, port scans, and network sweeps straight from mirrored traffic.
+- **Self-Monitoring Sensor**: Warns when the capture interface goes silent, loses its link, or drops packets, reconnects by itself, and keeps results in memory while the database is unavailable.
 - **Offline CISA CSAF & KEV Vulnerability Matching**: Matches discovered OT assets against bundled CISA ICS advisories and the CISA KEV catalog completely offline.
 - **External Internet Risk Analysis**: Attributes public IPs via bundled IP-to-ASN data, TLS SNI / DNS names, and threat blocklists (Feodo Tracker / Spamhaus DROP); flags OT devices talking to the internet or inbound industrial exposure.
 - **Non-Root `Scan LAN` Discovery**: Works on laptops and Android phones without root or SPAN ports — supports auto-detected subnet scanning, custom CIDR ranges, live percentage progress, and periodic auto-scan.
