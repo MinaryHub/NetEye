@@ -66,8 +66,15 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
+/// Whether a TPKT packet holds a COTP data unit that the next one continues (no end-of-TSDU mark).
+pub fn continues(tpkt: &[u8]) -> bool {
+    tpkt.len() >= 7 && tpkt[4] >= 2 && tpkt[5] & 0xF0 == 0xF0 && tpkt[6] & 0x80 == 0
+}
+
 pub fn dissect(payload: &[u8], to_server: bool, out: &mut Vec<Finding>) {
     let mut off = 0;
+    // An S7 or MMS message cut into several COTP data units, put together again.
+    let mut message: Vec<u8> = Vec::new();
     while off + 7 <= payload.len() && payload[off] == 0x03 && payload[off + 1] == 0x00 {
         let tpkt_len = be16(payload, off + 2).unwrap_or(0) as usize;
         if tpkt_len < 7 {
@@ -75,9 +82,25 @@ pub fn dissect(payload: &[u8], to_server: bool, out: &mut Vec<Finding>) {
         }
         let segment = &payload[off..(off + tpkt_len).min(payload.len())];
         off += tpkt_len;
-        if let Some(f) = dissect_tpkt(segment, to_server) {
-            out.push(f);
+        let more = continues(segment);
+        if more || !message.is_empty() {
+            let user_data = 5 + segment[4] as usize;
+            if message.is_empty() {
+                message.extend_from_slice(segment);
+            } else if segment[5] & 0xF0 == 0xF0 {
+                message.extend_from_slice(segment.get(user_data..).unwrap_or(&[]));
+            }
+            if more {
+                continue;
+            }
+            out.extend(dissect_tpkt(&message, to_server));
+            message.clear();
+            continue;
         }
+        out.extend(dissect_tpkt(segment, to_server));
+    }
+    if !message.is_empty() {
+        out.extend(dissect_tpkt(&message, to_server)); // the end is missing: use what there is
     }
 }
 

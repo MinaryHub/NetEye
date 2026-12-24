@@ -1,4 +1,4 @@
-//! Mitsubishi SLMP/MC, OPC UA, BACnet and port-only signatures.
+//! Mitsubishi SLMP/MC, OPC UA and port-only signatures.
 
 use super::base::*;
 use crate::decode::le16;
@@ -17,18 +17,52 @@ fn slmp_command(code: u16) -> Option<(&'static str, &'static str)> {
     })
 }
 
-/// SLMP / MC protocol 3E binary frame, detected by content on any port.
+pub enum SlmpLen {
+    /// Total length of the frame that starts here.
+    Known(usize),
+    /// Could be SLMP; more bytes are needed to tell.
+    Short,
+    NotSlmp,
+}
+
+/// Offset of the access route in a 3E (50 00) or 4E (54 00, serial number, 00 00) binary frame.
+fn slmp_route(b: &[u8]) -> usize {
+    if matches!(b.first(), Some(0x54 | 0xD4)) { 6 } else { 2 }
+}
+
+/// Recognise an SLMP / MC protocol binary frame by content and read its length.
+pub fn slmp_len(b: &[u8]) -> SlmpLen {
+    let is = |at: usize, value: u8| b.get(at).is_none_or(|x| *x == value);
+    let route = slmp_route(b);
+    let fixed = b.first().is_none_or(|x| matches!(x, 0x50 | 0x54 | 0xD0 | 0xD4)) && is(1, 0)
+        && (route == 2 || (is(4, 0) && is(5, 0)))
+        && is(route + 1, 0xFF) && is(route + 2, 0xFF) && is(route + 3, 0x03);
+    match le16(b, route + 5) {
+        _ if !fixed => SlmpLen::NotSlmp,
+        Some(len) if len >= 2 => SlmpLen::Known(route + 7 + len as usize),
+        Some(_) => SlmpLen::NotSlmp,
+        None => SlmpLen::Short,
+    }
+}
+
+/// SLMP / MC protocol 3E and 4E binary frames, detected by content on any port.
 pub fn slmp(payload: &[u8], _to_server: bool, out: &mut Vec<Finding>) -> bool {
-    if payload.len() < 11 || !(payload[0..2] == [0x50, 0x00] || payload[0..2] == [0xD0, 0x00]) {
-        return false;
+    let mut rest = payload;
+    while let SlmpLen::Known(total) = slmp_len(rest) {
+        if total > rest.len() {
+            break;
+        }
+        let (frame, next) = rest.split_at(total);
+        rest = next;
+        out.push(slmp_frame(frame, slmp_route(frame)));
     }
-    if payload[3] != 0xFF || le16(payload, 4) != Some(0x03FF) {
-        return false;
-    }
-    if 9 + le16(payload, 7).unwrap_or(0) as usize != payload.len() {
-        return false;
-    }
-    let is_request = payload[0] == 0x50;
+    rest.len() < payload.len()
+}
+
+fn slmp_frame(frame: &[u8], route: usize) -> Finding {
+    // `payload` as in a 3E frame: the 4E serial number is skipped.
+    let payload = &frame[route - 2..];
+    let is_request = frame[0] & 0x80 == 0;
     let mut f = Finding::new("Mitsubishi SLMP/MC")
         .req(Some(is_request))
         .roles(is_request, "SLMP client", "SLMP server (MELSEC)")
@@ -58,7 +92,7 @@ pub fn slmp(payload: &[u8], _to_server: bool, out: &mut Vec<Finding>) -> bool {
         let end_code = le16(payload, 9).unwrap_or(0);
         f.operation = if end_code == 0 { "Response".into() } else { format!("Error Response 0x{end_code:04X}").into() };
         f.category = MONITOR;
-        let body = &payload[11..];
+        let body = payload.get(11..).unwrap_or(&[]);
         if end_code == 0 && body.len() == 18 {
             let head = &body[..16];
             let trimmed_len = head.iter().rposition(|b| *b != b' ' && *b != 0).map_or(0, |p| p + 1);
@@ -71,8 +105,7 @@ pub fn slmp(payload: &[u8], _to_server: bool, out: &mut Vec<Finding>) -> bool {
             }
         }
     }
-    out.push(f);
-    true
+    f
 }
 
 pub fn opcua(payload: &[u8], to_server: bool, out: &mut Vec<Finding>) -> bool {
@@ -105,12 +138,6 @@ pub fn opcua(payload: &[u8], to_server: bool, out: &mut Vec<Finding>) -> bool {
     }
     out.push(f);
     true
-}
-
-pub fn bacnet(payload: &[u8], _to_server: bool, out: &mut Vec<Finding>) {
-    if payload.len() >= 4 && payload[0] == 0x81 {
-        out.push(Finding::new("BACnet/IP").op("BVLC", MONITOR).hint("Building automation device", 0.7));
-    }
 }
 
 /// (is_tcp, port) -> (protocol, device hint, confidence) for port-only detection.

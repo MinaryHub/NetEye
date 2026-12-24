@@ -1,11 +1,13 @@
 //! Protocol dispatch: ethertype, well-known server port, port-only signatures, then payload content.
 
+pub mod bacnet;
 pub mod base;
 pub mod enip;
 pub mod iso_tsap;
 pub mod layer2;
 pub mod misc;
 pub mod modbus;
+pub mod omron;
 pub mod power;
 
 pub use base::Finding;
@@ -30,7 +32,7 @@ fn udp_handler(port: u16) -> Option<Handler> {
     Some(match port {
         enip::PORT => enip::dissect,
         power::DNP3_PORT => power::dissect_dnp3,
-        47808 => misc::bacnet,
+        bacnet::PORT => bacnet::dissect,
         _ => return None,
     })
 }
@@ -59,6 +61,10 @@ pub fn dissect(frame: &Frame, out: &mut Vec<Finding>) {
     }
     if !is_tcp && (frame.src_port == enip::IO_PORT || frame.dst_port == enip::IO_PORT) {
         enip::dissect_io(out);
+        return;
+    }
+    if (frame.src_port == omron::PORT || frame.dst_port == omron::PORT)
+        && omron::dissect(frame.payload, is_tcp, frame.dst_port == omron::PORT, out) {
         return;
     }
     for (port, other, to_server) in [(frame.dst_port, frame.src_port, true), (frame.src_port, frame.dst_port, false)] {

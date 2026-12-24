@@ -24,6 +24,7 @@ mod pcap;
 mod profile;
 mod siem;
 mod storage;
+mod stream;
 mod update;
 mod vulns;
 #[cfg(test)]

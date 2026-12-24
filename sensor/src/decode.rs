@@ -39,6 +39,10 @@ pub struct Frame<'a> {
     pub src_port: u16,
     pub dst_port: u16,
     pub tcp_flags: u8,
+    pub tcp_seq: u32,
+    /// The capture holds less than the packet carried (snap length, or a first IP fragment), so
+    /// `payload` ends early and the bytes that follow it in the stream are unknown.
+    pub truncated: bool,
     /// IPv4 TTL, TCP window and raw TCP options: passive OS fingerprinting.
     pub ttl: u8,
     pub tcp_window: u16,
@@ -129,6 +133,8 @@ pub fn decode(data: &[u8], ts_ms: i64) -> Option<Frame<'_>> {
         src_port: 0,
         dst_port: 0,
         tcp_flags: 0,
+        tcp_seq: 0,
+        truncated: false,
         ttl: 0,
         tcp_window: 0,
         tcp_options: &[],
@@ -171,12 +177,14 @@ pub fn decode(data: &[u8], ts_ms: i64) -> Option<Frame<'_>> {
         frame.transport = Transport::Ip(proto);
         return Some(frame);
     }
+    frame.truncated = total_len > ip.len() || frag & 0x2000 != 0;
     match proto {
         6 if ip_end >= ihl + 20 => {
             let tcp = &ip[ihl..ip_end];
             frame.transport = Transport::Tcp;
             frame.src_port = be16(tcp, 0)?;
             frame.dst_port = be16(tcp, 2)?;
+            frame.tcp_seq = be32(tcp, 4)?;
             frame.tcp_flags = tcp[13];
             frame.tcp_window = be16(tcp, 14)?;
             let data_off = ((tcp[12] >> 4) as usize) * 4;
@@ -194,4 +202,46 @@ pub fn decode(data: &[u8], ts_ms: i64) -> Option<Frame<'_>> {
         p => frame.transport = Transport::Ip(p),
     }
     Some(frame)
+}
+
+/// An IPv4 fragment: where its IP header starts and what is needed to put the datagram together.
+#[derive(Clone, Copy, Debug)]
+pub struct FragmentInfo {
+    pub ip_offset: usize,
+    pub header_len: usize,
+    pub src: u32,
+    pub dst: u32,
+    pub id: u16,
+    pub proto: u8,
+    /// Byte offset of this fragment's data within the datagram.
+    pub offset: usize,
+    pub more: bool,
+    pub len: usize,
+}
+
+/// `Some` only for a completely captured IPv4 fragment. A handful of comparisons for other frames.
+pub fn fragment(data: &[u8]) -> Option<FragmentInfo> {
+    let mut at = 14;
+    let mut ethertype = be16(data, 12)?;
+    while matches!(ethertype, 0x8100 | 0x88A8 | 0x9100) {
+        ethertype = be16(data, at + 2)?;
+        at += 4;
+    }
+    if ethertype != 0x0800 {
+        return None;
+    }
+    let ip = data.get(at..).filter(|ip| ip.len() >= 20)?;
+    let frag = be16(ip, 6)?;
+    if frag & 0x3FFF == 0 || ip[0] >> 4 != 4 {
+        return None;
+    }
+    let header_len = ((ip[0] & 0x0F) as usize) * 4;
+    let total = be16(ip, 2)? as usize;
+    if header_len < 20 || total <= header_len || total > ip.len() {
+        return None;
+    }
+    Some(FragmentInfo {
+        ip_offset: at, header_len, src: be32(ip, 12)?, dst: be32(ip, 16)?, id: be16(ip, 4)?, proto: ip[9],
+        offset: (frag & 0x1FFF) as usize * 8, more: frag & 0x2000 != 0, len: total - header_len,
+    })
 }

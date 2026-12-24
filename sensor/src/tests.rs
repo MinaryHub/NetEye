@@ -1454,3 +1454,356 @@ fn bulk_acknowledge_filters_by_source_and_severity() {
     let after3 = snap(&mut e);
     assert_eq!(after3["stats"]["alert_open"], 0);
 }
+
+// ------------------------------------------------------- split and fragmented PDUs
+const PLC_STOP: [u8; 15] = [0x29, 0, 0, 0, 0, 0, 9, b'P', b'_', b'P', b'R', b'O', b'G', b'R', b'A'];
+
+fn s7_stop() -> Vec<u8> {
+    tpkt_cotp(&s7_header(1, 7, &PLC_STOP, &[]))
+}
+/// A client segment to `port` with the given sequence number.
+fn segment(port: u16, seq: u32, payload: &[u8]) -> Vec<u8> {
+    let mut f = tcp("10.0.0.40", "10.0.0.11", 50100, port, payload);
+    f[38..42].copy_from_slice(&seq.to_be_bytes());
+    f
+}
+fn titles(s: &Value) -> Vec<String> {
+    s["alerts"].as_array().unwrap().iter().map(|a| a["title"].as_str().unwrap().to_string()).collect()
+}
+fn count_of(s: &Value, title: &str) -> u64 {
+    s["alerts"].as_array().unwrap().iter().filter(|a| a["title"] == title).map(|a| a["count"].as_u64().unwrap()).sum()
+}
+
+#[test]
+fn commands_split_over_segments_are_recognised_at_every_cut() {
+    let dnp3 = [&b"\x05\x64\x08\xc4\x0a\x00\x01\x00\x00\x00"[..], b"\xc0\xc1\x0d", b"\x00\x00"].concat();
+    let iec = [&[0x68, 14, 0, 0, 0, 0][..], &[0x2D, 1, 6, 0, 1, 0, 1, 0, 0, 0x81]].concat();
+    let slmp = [0x50, 0, 0, 0xFF, 0xFF, 3, 0, 6, 0, 0x10, 0, 0x02, 0x10, 0, 0];
+    let fins = [&b"FINS"[..], &[0, 0, 0, 20, 0, 0, 0, 2, 0, 0, 0, 0], &[0x80, 0, 2, 0, 1, 0, 0, 5, 0, 1, 4, 2]].concat();
+    let cases: [(u16, Vec<u8>, &str); 7] = [
+        (102, s7_stop(), "S7 PLC Stop Command"),
+        (502, mbap(0, &[0x5A, 0, 0x41]), "Schneider PLC Run State Change: UMAS Stop PLC"),
+        (44818, send_rr(&[5, 2, 0x20, 1, 0x24, 1, 0]), "CIP Identity Reset (Device Restart) Command"),
+        (20000, dnp3, "DNP3 Cold Restart Command"),
+        (2404, iec, "IEC 104 Remote Control Command: C_SC_NA_1 Single command"),
+        (5007, slmp.to_vec(), "MELSEC PLC Remote STOP Command"),
+        (9600, fins, "Omron PLC STOP Command"),
+    ];
+    for (port, pdu, title) in &cases {
+        assert_eq!(count_of(&run(&[segment(*port, 100, pdu)]), title), 1, "{title}: whole");
+        for cut in 1..pdu.len() {
+            let (a, b) = pdu.split_at(cut);
+            let second = 100 + cut as u32;
+            let in_order = run(&[segment(*port, 100, a), segment(*port, second, b)]);
+            assert_eq!(count_of(&in_order, title), 1, "{title}: cut at {cut}");
+            assert_eq!(in_order["alerts"].as_array().unwrap().len(), 1, "{title}: cut at {cut}: {:?}", titles(&in_order));
+        }
+        // One byte per segment, with a repeated segment in the middle.
+        let mut drip: Vec<Vec<u8>> = pdu.iter().enumerate().map(|(i, b)| segment(*port, 100 + i as u32, &[*b])).collect();
+        drip.insert(5, drip[3].clone());
+        assert_eq!(count_of(&run(&drip), title), 1, "{title}: byte by byte");
+    }
+}
+
+#[test]
+fn reordered_repeated_and_overlapping_segments() {
+    let pdu = s7_stop();
+    let n = pdu.len() as u32;
+    let title = "S7 PLC Stop Command";
+    // The end arrives before the beginning.
+    let s = run(&[segment(102, 100 + 20, &pdu[20..]), segment(102, 100, &pdu[..20])]);
+    assert_eq!(count_of(&s, title), 1);
+    // Three pieces, the middle one last; then the sequence number wraps around.
+    for base in [100u32, u32::MAX - 12] {
+        let at = |i: u32| base.wrapping_add(i);
+        let s = run(&[segment(102, at(0), &pdu[..8]), segment(102, at(16), &pdu[16..]), segment(102, at(8), &pdu[8..16])]);
+        assert_eq!(count_of(&s, title), 1, "base {base}");
+    }
+    // A retransmission that repeats old bytes and adds new ones.
+    let s = run(&[segment(102, 100, &pdu[..10]), segment(102, 104, &pdu[4..])]);
+    assert_eq!(count_of(&s, title), 1);
+    // A keep-alive byte does not swallow the next command.
+    let s = run(&[segment(102, 99, &[0]), segment(102, 100, &pdu)]);
+    assert_eq!(count_of(&s, title), 1);
+    let stop = mbap(0, &[0x5A, 0, 0x41]);
+    let s = run(&[segment(502, 99, &[0]), segment(502, 100, &stop)]);
+    assert_eq!(count_of(&s, "Schneider PLC Run State Change: UMAS Stop PLC"), 1);
+    // Several PDUs, the last one unfinished: the finished ones are reported at once.
+    let two = [pdu.clone(), pdu.clone()].concat();
+    let mut e = Engine::new();
+    feed(&mut e, &[segment(102, 100, &two[..pdu.len() + 9])], T0);
+    assert_eq!(count_of(&snap(&mut e), title), 1);
+    feed(&mut e, &[segment(102, 100 + n + 9, &two[pdu.len() + 9..])], T0 + 1000);
+    assert_eq!(count_of(&snap(&mut e), title), 2);
+}
+
+#[test]
+fn a_segment_lost_by_the_mirror_port_does_not_blind_the_connection() {
+    let (pdu, title) = (s7_stop(), "S7 PLC Stop Command");
+    // The end of a PDU is never captured; whole PDUs after the gap are still seen,
+    let s = run(&[segment(102, 100, &pdu[..10]), segment(102, 5000, &pdu)]);
+    assert_eq!(count_of(&s, title), 1);
+    // split ones too, once it is clear that the gap will not be filled,
+    let mut frames = vec![segment(102, 100, &pdu[..10])];
+    for i in 0..4u32 {
+        let at = 5000 + i * pdu.len() as u32;
+        frames.extend([segment(102, at, &pdu[..12]), segment(102, at + 12, &pdu[12..])]);
+    }
+    assert_eq!(count_of(&run(&frames), title), 4);
+    // and a new connection between the same ports starts clean.
+    let syn = tcp_full("10.0.0.40", "10.0.0.11", 50100, 102, b"", HMI_MAC, PLC_MAC, 0x02);
+    let s = run(&[segment(102, 100, &pdu[..10]), syn, segment(102, 110, &pdu)]);
+    assert_eq!(count_of(&s, title), 1);
+}
+
+#[test]
+fn cotp_fragments_are_one_s7_message() {
+    let s7 = s7_header(1, 7, &PLC_STOP, &[]);
+    let tpkt = |eot: u8, data: &[u8]| {
+        [vec![3, 0], ((7 + data.len()) as u16).to_be_bytes().to_vec(), vec![2, 0xF0, eot], data.to_vec()].concat()
+    };
+    for cut in 1..s7.len() {
+        let (a, b) = (tpkt(0, &s7[..cut]), tpkt(0x80, &s7[cut..]));
+        let title = "S7 PLC Stop Command";
+        assert_eq!(count_of(&run(&[segment(102, 1, &[a.clone(), b.clone()].concat())]), title), 1, "one segment, cut {cut}");
+        assert_eq!(count_of(&run(&[segment(102, 1, &a), segment(102, 1 + a.len() as u32, &b)]), title), 1, "cut {cut}");
+    }
+}
+
+#[test]
+fn snap_length_captures_are_read_as_far_as_they_go() {
+    // The packet says it carries more than the file holds: nothing is held back for later.
+    let write = tpkt_cotp(&s7_header(1, 7, &PLC_STOP, &[0; 400]));
+    let mut f = segment(102, 100, &write);
+    f.truncate(54 + 40);
+    assert_eq!(count_of(&run(&[f]), "S7 PLC Stop Command"), 1);
+}
+
+#[test]
+fn unfinished_pdus_cannot_exhaust_memory() {
+    let mut e = Engine::new();
+    for i in 0..20_000u32 {
+        let host = format!("10.{}.{}.7", i >> 8 & 0xFF, i & 0xFF);
+        let mut head = enip(0x6F, &[0; 1200]);
+        head.truncate(1000);
+        e.process_raw(&tcp(&host, "10.0.0.11", 40000 + (i >> 16) as u16, 44818, &head), T0 + i as i64);
+    }
+    let (flows, bytes) = e.pending_streams();
+    assert!(flows <= 4096 && bytes <= 16 * 1024 * 1024, "{flows} flows, {bytes} bytes");
+}
+
+#[test]
+fn fragmented_datagrams_are_put_together() {
+    let fragments = |packet: &[u8], size: usize| -> Vec<Vec<u8>> {
+        let (header, body) = (&packet[..34], &packet[34..]);
+        body.chunks(size).enumerate().map(|(i, chunk)| {
+            let mut h = header.to_vec();
+            h[16..18].copy_from_slice(&((20 + chunk.len()) as u16).to_be_bytes());
+            let more = (i + 1) * size < body.len();
+            h[20..22].copy_from_slice(&((i * size / 8) as u16 | (more as u16) << 13).to_be_bytes());
+            [h, chunk.to_vec()].concat()
+        }).collect()
+    };
+    let title = "S7 PLC Stop Command";
+    let mut parts = fragments(&segment(102, 100, &s7_stop()), 8);
+    assert!(parts.len() > 5);
+    let s = run(&parts);
+    assert_eq!(count_of(&s, title), 1);
+    assert_eq!(s["stats"]["frames"], parts.len());
+    parts.reverse();
+    assert_eq!(count_of(&run(&parts), title), 1, "in reverse order");
+    parts.remove(2);
+    assert_eq!(count_of(&run(&parts), title), 0, "a missing fragment");
+    // The first fragment holds the whole command: reported once, not once per fragment.
+    let padded = [s7_stop(), vec![0; 64]].concat();
+    assert_eq!(count_of(&run(&fragments(&segment(102, 100, &padded), 80)), title), 1);
+}
+
+#[test]
+fn long_tls_greetings_give_their_server_name() {
+    // Post-quantum key shares push a ClientHello over one segment.
+    let mut hello = client_hello("historian.example.com");
+    let sni_ext = hello.split_off(5 + 4 + 2 + 32 + 7 + 2);
+    let filler = [&[0x00, 0x33][..], &1500u16.to_be_bytes(), &[7; 1500]].concat();
+    hello.extend(&filler);
+    hello.extend(&sni_ext);
+    for (at, add) in [(3usize, 1504u16), (7, 1504), (50, 1504)] {
+        let v = u16::from_be_bytes([hello[at], hello[at + 1]]) + add;
+        hello[at..at + 2].copy_from_slice(&v.to_be_bytes());
+    }
+    let seg = |seq: u32, data: &[u8]| {
+        let mut f = tcp("10.0.0.20", "9.9.9.9", 51001, 443, data);
+        f[38..42].copy_from_slice(&seq.to_be_bytes());
+        f
+    };
+    let s = run(&[seg(1, &hello[..1400]), seg(1401, &hello[1400..])]);
+    assert_eq!(externals(&s)["9.9.9.9"]["domains"], json!(["historian.example.com"]));
+}
+
+#[test]
+fn several_commands_in_one_segment() {
+    let list = enip(0x63, &[]);
+    let reset = send_rr(&[5, 2, 0x20, 1, 0x24, 1, 0]);
+    let s = run(&[segment(44818, 1, &[list, reset].concat())]);
+    assert_eq!(count_of(&s, "CIP Identity Reset (Device Restart) Command"), 1);
+    let read = [0x50, 0, 0, 0xFF, 0xFF, 3, 0, 6, 0, 0x10, 0, 0x01, 0x04, 0, 0];
+    let stop = [0x54, 0, 0x34, 0x12, 0, 0, 0, 0xFF, 0xFF, 3, 0, 6, 0, 0x10, 0, 0x02, 0x10, 0, 0]; // 4E frame
+    let s = run(&[segment(5007, 1, &[&read[..], &stop[..]].concat())]);
+    assert_eq!(count_of(&s, "MELSEC PLC Remote STOP Command"), 1);
+    assert_eq!(s["links"][0]["operations"], json!({"Batch Read": 1, "Remote STOP": 1}));
+}
+
+#[test]
+fn dnp3_continuation_segments_carry_no_function_code() {
+    // Second transport segment of a long response: object data where the application header would be.
+    let frame = |transport: u8, control: u8, fill: [u8; 2]| {
+        [&[0x05, 0x64, 0x08, control, 0x01, 0, 0x0a, 0, 0, 0][..], &[transport], &fill, &[0, 0]].concat()
+    };
+    let s = run(&[tcp("10.0.1.1", "10.0.1.50", 50000, 20000, &frame(0x81, 0xC4, [0x0D, 0x0D]))]);
+    assert_eq!(titles(&s), Vec::<String>::new());
+    assert_eq!(s["links"][0]["protocol"], "DNP3");
+    // A restart hidden behind another link frame in the same segment is found.
+    let both = [frame(0xC0, 0xC4, [0xC1, 0x01]), frame(0xC0, 0xC4, [0xC2, 0x0D])].concat();
+    let s = run(&[tcp("10.0.1.1", "10.0.1.50", 50000, 20000, &both)]);
+    assert_eq!(titles(&s), ["DNP3 Cold Restart Command"]);
+    assert_eq!(s["links"][0]["operations"], json!({"Read": 1, "Cold Restart": 1}));
+}
+
+// -------------------------------------------------------------- Omron FINS, BACnet
+fn fins(icf: u8, code: u16, body: &[u8]) -> Vec<u8> {
+    [&[icf, 0, 2, 0, 1, 0, 0, 5, 0, 1][..], &code.to_be_bytes(), body].concat()
+}
+fn to_plc(port: u16, payload: &[u8]) -> Vec<u8> {
+    udp_full("10.0.4.5", "10.0.4.10", 9601, port, payload, HMI_MAC, PLC_MAC)
+}
+fn from_plc(port: u16, payload: &[u8]) -> Vec<u8> {
+    udp_full("10.0.4.10", "10.0.4.5", port, 9601, payload, PLC_MAC, HMI_MAC)
+}
+
+#[test]
+fn omron_fins_commands_identity_and_values() {
+    for (code, severity, title) in [
+        (0x0401u16, "critical", "Omron PLC RUN Command"), (0x0402, "critical", "Omron PLC STOP Command"),
+        (0x0307, "critical", "Omron PLC Program Download: Program Area Write"),
+        (0x2301, "high", "Omron PLC Forced Set/Reset Command"), (0x0702, "medium", "Omron PLC Clock Write"),
+    ] {
+        let s = run(&[to_plc(9600, &fins(0x80, code, &[0xFF, 0xFF]))]);
+        assert_eq!((s["alerts"][0]["severity"].as_str(), s["alerts"][0]["title"].as_str()), (Some(severity), Some(title)));
+        assert_eq!(s["alerts"][0]["dst"], "10.0.4.10");
+        // The device's answer is not another command.
+        let s = run(&[from_plc(9600, &fins(0xC0, code, &[0, 0]))]);
+        assert_eq!(titles(&s), Vec::<String>::new());
+    }
+    let mut data = vec![0, 0];
+    data.extend(format!("{:<20}{:<20}", "CJ2M-CPU33", "02.01").as_bytes());
+    let write = [&[0x82, 0, 100, 0, 0, 2][..], &[0, 50, 0x01, 0x00]].concat();
+    let s = run(&[to_plc(9600, &fins(0x80, 0x0501, &[])), from_plc(9600, &fins(0xC0, 0x0501, &data)),
+                  to_plc(9600, &fins(0x80, 0x0102, &write))]);
+    let plc = &by_label(&s)["10.0.4.10"];
+    assert_eq!((plc["vendor"].as_str(), plc["model"].as_str(), plc["firmware"].as_str()),
+               (Some("Omron"), Some("CJ2M-CPU33"), Some("02.01")));
+    assert_eq!(plc["device_type"], "PLC (Omron)");
+    let points: Vec<_> = plc["points"].as_array().unwrap().iter()
+        .map(|p| (p["point"].as_str().unwrap().to_string(), p["last"].as_f64().unwrap())).collect();
+    assert_eq!(points, [("D100".to_string(), 50.0), ("D101".to_string(), 256.0)]);
+    assert_eq!(s["links"].as_array().unwrap().len(), 1);
+    // Something else on the port is still reported by port alone.
+    let s = run(&[to_plc(9600, b"hello")]);
+    assert_eq!(s["links"][0]["protocol"], "Omron FINS");
+    assert_eq!(by_label(&s)["10.0.4.10"]["vendor"], "");
+}
+
+fn bvlc(function: u8, npdu: &[u8]) -> Vec<u8> {
+    [&[0x81, function][..], &((4 + npdu.len()) as u16).to_be_bytes(), npdu].concat()
+}
+fn bacnet_request(apdu: &[u8]) -> Vec<u8> {
+    to_plc(47808, &bvlc(0x0A, &[&[1, 4][..], apdu].concat()))
+}
+fn bacnet_reply(apdu: &[u8]) -> Vec<u8> {
+    from_plc(47808, &bvlc(0x0A, &[&[1, 0][..], apdu].concat()))
+}
+
+#[test]
+fn bacnet_control_services_raise_alerts() {
+    for (apdu, severity, title) in [
+        (&[0, 5, 1, 20, 0x09, 0][..], "critical", "BACnet Reinitialize Device: Cold Start"),
+        (&[0, 5, 1, 20, 0x09, 2], "high", "BACnet Reinitialize Device: Start Backup"),
+        (&[0, 5, 1, 17, 0x09, 10, 0x19, 1], "critical", "BACnet Device Communication Disabled"),
+        (&[0, 5, 1, 17, 0x19, 0], "medium", "BACnet Device Communication Enabled"),
+        (&[0, 5, 1, 27], "critical", "BACnet Life Safety Operation"),
+        (&[0, 5, 1, 7], "high", "BACnet File Write (AtomicWriteFile)"),
+    ] {
+        let s = run(&[bacnet_request(apdu)]);
+        assert_eq!((s["alerts"][0]["severity"].as_str(), s["alerts"][0]["title"].as_str()), (Some(severity), Some(title)));
+        assert_eq!((s["alerts"][0]["src"].as_str(), s["alerts"][0]["dst"].as_str()), (Some("10.0.4.5"), Some("10.0.4.10")));
+    }
+    // Routed request: the network header has a destination address and a hop count.
+    let routed = bvlc(0x0A, &[&[1, 0x24, 0, 100, 1, 5, 255][..], &[0, 5, 1, 20, 0x09, 1]].concat());
+    let s = run(&[to_plc(47808, &routed)]);
+    assert_eq!(titles(&s), ["BACnet Reinitialize Device: Warm Start"]);
+    let s = run(&[to_plc(47808, &bvlc(1, &[10, 0, 4, 9, 0xBA, 0xC0, 255, 255, 255, 255]))]);
+    assert_eq!(titles(&s), ["BACnet Broadcast Table (BBMD) Changed"]);
+}
+
+#[test]
+fn bacnet_identity_and_present_values() {
+    let object = |kind: u32, instance: u32| (kind << 22 | instance).to_be_bytes();
+    let text = |s: &str| [&[0x75, s.len() as u8 + 1, 0][..], s.as_bytes()].concat();
+    let i_am = [&[0x10, 0, 0xC4][..], &object(8, 1234), &[0x22, 5, 0xC4, 0x91, 0, 0x21, 5]].concat();
+    // ReadPropertyMultiple-ACK: model name, firmware revision, and an unknown property (error).
+    let rpm = [&[0x30, 1, 14, 0x0C][..], &object(8, 1234), &[0x1E],
+               &[0x29, 70, 0x4E], &text("FX-PCG2611"), &[0x4F], &[0x29, 44, 0x4E], &text("10.1.2"), &[0x4F],
+               &[0x29, 99, 0x5E, 0x91, 2, 0x91, 32, 0x5F], &[0x1F]].concat();
+    let value = |kind: u32, tag: &[u8]| {
+        [&[0x30, 2, 12, 0x0C][..], &object(kind, 3), &[0x19, 85, 0x3E], tag, &[0x3F]].concat()
+    };
+    let write = [&[0, 5, 9, 15, 0x0C][..], &object(1, 7), &[0x19, 85, 0x3E, 0x44], &21.5f32.to_be_bytes(), &[0x3F, 0x49, 8]].concat();
+    let s = run(&[bacnet_reply(&i_am), bacnet_reply(&rpm), bacnet_reply(&value(0, &[0x44, 0x41, 0xA0, 0, 0])),
+                  bacnet_reply(&value(3, &[0x91, 1])), bacnet_request(&write)]);
+    let device = &by_label(&s)["10.0.4.10"];
+    assert_eq!((device["vendor"].as_str(), device["model"].as_str(), device["firmware"].as_str()),
+               (Some("Johnson Controls"), Some("FX-PCG2611"), Some("10.1.2")));
+    assert_eq!(device["description"], "BACnet device instance 1234");
+    let points: Vec<_> = device["points"].as_array().unwrap().iter()
+        .map(|p| (p["point"].as_str().unwrap(), p["kind"].as_str().unwrap(), p["last"].as_f64().unwrap())).collect();
+    assert_eq!(points, [("AI3", "read", 20.0), ("AO7", "write", 21.5), ("BI3", "read", 1.0)]);
+    let ops = &s["links"].as_array().unwrap().iter().find(|l| l["source"] == "10.0.4.5").unwrap()["operations"];
+    assert_eq!(ops["WriteProperty"], 1);
+}
+
+#[test]
+fn malformed_industrial_payloads_never_panic() {
+    // Every prefix and every single-byte change of representative messages.
+    let object = (8u32 << 22 | 1).to_be_bytes();
+    let rpm = [&[0x30, 1, 14, 0x0C][..], &object, &[0x1E, 0x29, 70, 0x4E, 0x75, 3, 0, b'A', b'B', 0x4F, 0x1F]].concat();
+    let samples: Vec<(u16, bool, Vec<u8>)> = vec![
+        (47808, false, bvlc(0x0A, &[&[1, 0x28, 0, 9, 1, 5, 0, 8, 1, 6, 255][..], &rpm].concat())),
+        (47808, false, bvlc(0x0A, &[&[1, 4][..], &[0, 5, 9, 15, 0x0C], &object, &[0x19, 85, 0x3E, 0x44, 1, 2, 3, 4, 0x3F]].concat())),
+        (9600, false, fins(0x80, 0x0102, &[0x31, 0, 100, 3, 0, 2, 1, 0])),
+        (9600, true, [&b"FINS"[..], &[0, 0, 0, 20, 0, 0, 0, 2, 0, 0, 0, 0], &fins(0x80, 0x0402, &[])].concat()),
+        (102, true, s7_stop()),
+        (44818, true, send_rr(&[5, 2, 0x20, 1, 0x24, 1, 0])),
+        (20000, true, [&b"\x05\x64\x08\xc4\x0a\x00\x01\x00\x00\x00"[..], b"\xc0\xc1\x0d\x00\x00"].concat()),
+        (5007, true, vec![0x54, 0, 1, 2, 0, 0, 0, 0xFF, 0xFF, 3, 0, 6, 0, 0x10, 0, 0x02, 0x10, 0, 0]),
+    ];
+    for (port, is_tcp, sample) in samples {
+        let mut e = Engine::new();
+        let mut send = |payload: &[u8], at: usize| {
+            let f = if is_tcp { segment(port, at as u32 * 1000, payload) } else { to_plc(port, payload) };
+            e.process_raw(&f, T0 + at as i64);
+        };
+        let mut n = 0;
+        for cut in 0..=sample.len() {
+            send(&sample[..cut], n);
+            n += 1;
+        }
+        for i in 0..sample.len() {
+            for value in [0u8, 1, 5, 0x0F, 0x7F, 0x80, 0xF5, 0xFE, 0xFF] {
+                let mut bad = sample.clone();
+                bad[i] = value;
+                send(&bad, n);
+                n += 1;
+            }
+        }
+    }
+}

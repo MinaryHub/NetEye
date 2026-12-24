@@ -9,6 +9,7 @@ use crate::profile::{Anomaly, LinkProfile, PointAnomaly, PointProfile};
 use crate::decode::{self, Frame, Transport};
 use crate::intel;
 use crate::osfp;
+use crate::stream::{Defragmenter, Reassembler, Segment};
 use crate::dissect::{self, base::{category_label, Finding, PointId, PointValue, ReadItem, CONTROL, PROGRAM}};
 use crate::vulns::{risk_level, VulnDb, VulnMatch, CONFIRMED, LIKELY, POSSIBLE};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -387,6 +388,9 @@ pub struct Engine {
     /// (kind, a, b) -> interned evidence sentence; avoids formatting text on every packet.
     evidence_cache: FxHashMap<(u8, Sym, Sym), Sym>,
     findings: Vec<Finding>,
+    /// Pieces of split PDUs and fragmented datagrams waiting for the rest.
+    streams: Reassembler,
+    fragments: Defragmenter,
     sym_unknown: Sym,
     sym_empty: Sym,
     /// Bumped on every mutation; lets the API skip rebuilding unchanged snapshots.
@@ -459,6 +463,8 @@ impl Engine {
             scratch: String::with_capacity(128),
             evidence_cache: Default::default(),
             findings: Vec::with_capacity(8),
+            streams: Reassembler::default(),
+            fragments: Defragmenter::default(),
             sym_unknown,
             sym_empty,
             generation: 0,
@@ -480,12 +486,38 @@ impl Engine {
 
     // ---------------------------------------------------------------- input
     pub fn process_raw(&mut self, data: &[u8], ts_ms: i64) {
-        if let Some(frame) = decode::decode(data, ts_ms) {
-            let mut findings = std::mem::take(&mut self.findings);
-            dissect::dissect(&frame, &mut findings);
-            self.apply(&frame, &mut findings);
-            self.findings = findings;
+        let Some(mut frame) = decode::decode(data, ts_ms) else { return };
+        // The last fragment stands for the whole datagram; the first says nothing by itself.
+        let fragment = decode::fragment(data);
+        let whole = fragment.and_then(|info| self.fragments.push(data, info, ts_ms));
+        if let Some(whole) = &whole
+            && let Some(joined) = decode::decode(whole, ts_ms) {
+                frame = Frame { size: frame.size, ..joined };
+            }
+        let mut findings = std::mem::take(&mut self.findings);
+        let joined;
+        let mut view = frame;
+        let segment = if fragment.is_some() && whole.is_none() { Segment::Wait } else { self.streams.push(&frame) };
+        match segment {
+            Segment::AsIs => {}
+            Segment::Head(n) => view.payload = &frame.payload[..n],
+            Segment::Wait => view.payload = &[],
+            Segment::Joined(data) => {
+                joined = data;
+                view.payload = &joined;
+                for (ip, name, _) in intel::names(&view) {
+                    self.add_domain(ip, name); // a TLS greeting longer than one segment
+                }
+            }
         }
+        dissect::dissect(&view, &mut findings);
+        self.apply(&frame, &mut findings);
+        self.findings = findings;
+    }
+
+    #[cfg(test)]
+    pub fn pending_streams(&self) -> (usize, usize) {
+        self.streams.usage()
     }
 
     /// Apply one decoded frame and its (already computed) findings.

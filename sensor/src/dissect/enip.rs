@@ -7,6 +7,10 @@ use std::borrow::Cow;
 pub const PORT: u16 = 44818;
 pub const IO_PORT: u16 = 2222;
 
+pub fn is_command(code: u16) -> bool {
+    command(code).is_some()
+}
+
 fn command(code: u16) -> Option<(&'static str, &'static str)> {
     Some(match code {
         0x0004 => ("List Services", DISCOVERY),
@@ -355,12 +359,21 @@ fn cip(message: &[u8], to_server: bool, f: &mut Finding) {
     }
 }
 
+/// Every encapsulated message of the payload (several may share a TCP segment).
 pub fn dissect(payload: &[u8], to_server: bool, out: &mut Vec<Finding>) {
-    if payload.len() < 24 {
-        return;
+    let mut rest = payload;
+    while let Some(f) = message(rest, to_server) {
+        out.push(f);
+        rest = rest.get(24 + le16(rest, 2).unwrap_or(0) as usize..).unwrap_or(&[]);
     }
-    let (Some(cmd), Some(length), Some(status)) = (le16(payload, 0), le16(payload, 2), le32(payload, 8)) else { return };
-    let Some((name, category)) = command(cmd) else { return };
+}
+
+fn message(payload: &[u8], to_server: bool) -> Option<Finding> {
+    if payload.len() < 24 {
+        return None;
+    }
+    let (cmd, length, status) = (le16(payload, 0)?, le16(payload, 2)?, le32(payload, 8)?);
+    let (name, category) = command(cmd)?;
     let mut f = Finding::new("EtherNet/IP")
         .op(name, category)
         .req(Some(to_server))
@@ -406,7 +419,7 @@ pub fn dissect(payload: &[u8], to_server: bool, out: &mut Vec<Finding>) {
             *key = tx;
         }
     }
-    out.push(f);
+    Some(f)
 }
 
 pub fn dissect_io(out: &mut Vec<Finding>) {

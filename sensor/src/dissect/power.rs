@@ -37,10 +37,23 @@ fn dnp3_alert(fc: u8) -> Option<&'static str> {
     })
 }
 
+/// Bytes a link frame occupies: header and its CRC, then a CRC after every 16 bytes of user data.
+/// The length field counts the 5 header bytes that follow it, and no CRC.
+pub fn dnp3_frame_len(length: u8) -> usize {
+    let data = (length as usize).saturating_sub(5);
+    10 + data + 2 * data.div_ceil(16)
+}
+
+/// Every link frame of the payload: a large application message spans several.
 pub fn dissect_dnp3(payload: &[u8], _to_server: bool, out: &mut Vec<Finding>) {
-    if payload.len() < 13 || payload[0..2] != [0x05, 0x64] {
-        return;
+    let mut rest = payload;
+    while rest.len() >= 13 && rest[0..2] == [0x05, 0x64] {
+        out.push(dnp3_frame(rest));
+        rest = rest.get(dnp3_frame_len(rest[2])..).unwrap_or(&[]);
     }
+}
+
+fn dnp3_frame(payload: &[u8]) -> Finding {
     let (length, control) = (payload[2], payload[3]);
     let dest = le16(payload, 4).unwrap_or(0);
     let src = le16(payload, 6).unwrap_or(0);
@@ -56,8 +69,12 @@ pub fn dissect_dnp3(payload: &[u8], _to_server: bool, out: &mut Vec<Finding>) {
     if !(primary && matches!(link_fc, 3 | 4)) || length < 8 {
         f.operation = "Link Layer".into();
         f.category = SESSION;
-        out.push(f);
-        return;
+        return f;
+    }
+    if payload[10] & 0x40 == 0 {
+        // A later transport segment of a longer message: what follows is object data, not an
+        // application header, so there is no function code to read.
+        return f;
     }
     let app_fc = payload[12];
     let (name, category): (Str, &str) = match dnp3_function(app_fc) {
@@ -74,7 +91,7 @@ pub fn dissect_dnp3(payload: &[u8], _to_server: bool, out: &mut Vec<Finding>) {
         }
     f.operation = name;
     f.category = category;
-    out.push(f);
+    f
 }
 
 fn iec104_type(t: u8) -> Option<&'static str> {
