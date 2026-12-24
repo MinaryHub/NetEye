@@ -19,6 +19,7 @@ mod engine;
 mod guard;
 mod intel;
 mod live;
+mod netwatch;
 mod osfp;
 mod pcap;
 mod profile;

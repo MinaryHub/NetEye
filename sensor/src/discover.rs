@@ -413,6 +413,8 @@ where
     let target = resolve_target(requested_cidr)?;
     let started = Instant::now();
     let total = target.hosts.len();
+    // The capture interface may see these probes: they are not an attacker's scan.
+    engine.lock().expect_discovery(u32::from(target.local_ip), now_ms() + 15 * 60_000);
     on_progress(0, total, 0);
 
     let arp_before = read_arp_table();
@@ -514,9 +516,10 @@ where
     let ts_base = now_ms();
     {
         let mut eng = engine.lock();
+        eng.expect_discovery(u32::from(target.local_ip), ts_base + 5_000);
         for (idx, frame) in combined.frames.iter().enumerate() {
             if decode::decode(frame, ts_base + idx as i64).is_some() {
-                eng.process_raw(frame, ts_base + idx as i64);
+                eng.process_probe(frame, ts_base + idx as i64);
             }
         }
     }

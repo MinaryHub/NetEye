@@ -1807,3 +1807,187 @@ fn malformed_industrial_payloads_never_panic() {
         }
     }
 }
+
+// ------------------------------------------------------- attacks on the network
+const ROUTER_MAC: &str = "00:1a:1e:00:00:01";
+const ATTACKER_MAC: &str = "08:00:27:12:34:56";
+
+fn arp(op: u8, smac: &str, sip: &str, tmac: &str, tip: &str) -> Vec<u8> {
+    let body = [&[0, 1, 8, 0, 6, 4, 0, op][..], &mac(smac), &ip(sip), &mac(tmac), &ip(tip)].concat();
+    ether(if op == 1 { "ff:ff:ff:ff:ff:ff" } else { tmac }, smac, 0x0806, &body)
+}
+fn syn(src: &str, dst: &str, port: u16) -> Vec<u8> {
+    tcp_full(src, dst, 40000, port, b"", HMI_MAC, PLC_MAC, 0x02)
+}
+fn at(e: &mut Engine, ms: i64, frame: &[u8]) {
+    e.process_raw(frame, T0 + ms);
+}
+fn network_titles(e: &mut Engine) -> Vec<String> {
+    let mut out: Vec<String> = snap(e)["alerts"].as_array().unwrap().iter()
+        .filter(|a| a["source"] == "anomaly").map(|a| a["title"].as_str().unwrap().to_string()).collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn arp_spoofing_is_reported_with_its_origin() {
+    let spoof = "ARP spoofing or duplicate IP address";
+    let mut e = Engine::new();
+    e.emit_events = true;
+    at(&mut e, 0, &arp(2, ROUTER_MAC, "10.0.5.1", HMI_MAC, "10.0.5.20"));
+    at(&mut e, 10, &arp(1, ATTACKER_MAC, "10.0.5.66", "00:00:00:00:00:00", "10.0.5.1"));
+    at(&mut e, 1000, &arp(2, ATTACKER_MAC, "10.0.5.1", HMI_MAC, "10.0.5.20"));
+    at(&mut e, 2000, &arp(2, ATTACKER_MAC, "10.0.5.1", HMI_MAC, "10.0.5.20"));
+    assert_eq!(network_titles(&mut e), Vec::<String>::new(), "one card replaced another, so far");
+    // The router is still there: its own traffic proves it.
+    at(&mut e, 2500, &tcp_full("10.0.5.1", "10.0.5.66", 22, 50000, b"x", ROUTER_MAC, ATTACKER_MAC, 0x18));
+    at(&mut e, 3000, &arp(2, ATTACKER_MAC, "10.0.5.1", HMI_MAC, "10.0.5.20"));
+    assert_eq!(network_titles(&mut e), [spoof]);
+    let s = snap(&mut e);
+    let a = s["alerts"].as_array().unwrap().iter().find(|a| a["title"] == spoof).unwrap().clone();
+    assert_eq!((a["severity"].as_str(), a["src"].as_str(), a["dst"].as_str()), (Some("high"), Some("10.0.5.66"), Some("10.0.5.1")));
+    assert_eq!((a["details"]["first_mac"].as_str(), a["details"]["second_mac"].as_str()), (Some(ROUTER_MAC), Some(ATTACKER_MAC)));
+    assert!(e.take_events().iter().any(|x| x.signature == "NE-NET-ARPSPOOF"));
+}
+
+#[test]
+fn takeovers_and_replacements_are_not_spoofing() {
+    // Redundant servers: the partner takes the shared address over, and later gives it back.
+    let (a, b) = ("00:0c:29:aa:00:01", "00:50:56:bb:00:02");
+    let mut e = learned();
+    let base = network_titles(&mut e);
+    let mut now = 0;
+    for owner in [a, b, a] {
+        for _ in 0..5 {
+            at(&mut e, now, &arp(1, owner, "10.0.5.50", "00:00:00:00:00:00", "10.0.5.50"));
+            now += 100;
+        }
+        now += 3 * 60_000;
+    }
+    assert_eq!(network_titles(&mut e), base);
+    // The two ports of a teamed adapter, and a virtual router address.
+    let mut e = learned();
+    for i in 0..20 {
+        let port = if i % 2 == 0 { "00:0c:29:aa:00:01" } else { "00:0c:29:aa:00:02" };
+        at(&mut e, i * 1000, &arp(1, port, "10.0.5.51", "00:00:00:00:00:00", "10.0.5.51"));
+        let router = if i % 2 == 0 { "00:00:5e:00:01:0a" } else { "00:00:5e:00:01:0b" };
+        at(&mut e, i * 1000 + 1, &arp(1, router, "10.0.5.52", "00:00:00:00:00:00", "10.0.5.52"));
+    }
+    assert_eq!(network_titles(&mut e), base);
+    // A replaced device is worth a note once detection is on, and only one.
+    for i in 0..10 {
+        at(&mut e, 100_000 + i * 30_000, &arp(1, ATTACKER_MAC, "10.0.5.51", "00:00:00:00:00:00", "10.0.5.51"));
+    }
+    assert_eq!(network_titles(&mut e), ["IP address moved to another network card"]);
+}
+
+#[test]
+fn port_scans_and_sweeps() {
+    // Unanswered, all at once.
+    let mut e = Engine::new();
+    for port in 1..=300u16 {
+        at(&mut e, port as i64, &syn("10.0.0.66", "10.0.0.10", port));
+    }
+    assert_eq!(network_titles(&mut e), ["Port scan"]);
+    let s = snap(&mut e);
+    let scan = s["alerts"].as_array().unwrap().iter().find(|a| a["title"] == "Port scan").unwrap();
+    assert_eq!((scan["src"].as_str(), scan["dst"].as_str(), scan["category"].as_str()), (Some("10.0.0.66"), Some("10.0.0.10"), Some("discovery")));
+    assert!(scan["details"]["port_count"].as_u64().unwrap() >= 200, "{}", scan["details"]);
+    assert_eq!(scan["count"], 1);
+    // Refused, slowly.
+    let mut e = Engine::new();
+    for port in 1..=30u16 {
+        at(&mut e, port as i64 * 5000, &syn("10.0.0.66", "10.0.0.10", port));
+        at(&mut e, port as i64 * 5000 + 1, &tcp_full("10.0.0.10", "10.0.0.66", port, 40000, b"", PLC_MAC, HMI_MAC, 0x14));
+    }
+    assert_eq!(network_titles(&mut e), ["Port scan"]);
+    // One port of many hosts.
+    let mut e = Engine::new();
+    e.emit_events = true;
+    for host in 1..=60 {
+        at(&mut e, host * 20, &syn("10.0.0.66", &format!("10.0.7.{host}"), 502));
+    }
+    at(&mut e, 4000, &syn("10.0.0.66", "10.0.7.200", 502));
+    assert_eq!(network_titles(&mut e), ["Network sweep"]);
+    assert!(e.take_events().iter().any(|x| x.signature == "NE-NET-SWEEP"));
+    // ARP requests for unused addresses, on a mirror port that shows replies.
+    let mut e = Engine::new();
+    at(&mut e, 0, &arp(2, PLC_MAC, "10.0.5.10", ATTACKER_MAC, "10.0.5.66"));
+    for host in 100..=200 {
+        at(&mut e, host * 10, &arp(1, ATTACKER_MAC, "10.0.5.66", "00:00:00:00:00:00", &format!("10.0.5.{host}")));
+    }
+    at(&mut e, 5000, &arp(1, ATTACKER_MAC, "10.0.5.66", "00:00:00:00:00:00", "10.0.5.10"));
+    assert_eq!(network_titles(&mut e), ["Network sweep"]);
+}
+
+#[test]
+fn ordinary_connection_patterns_are_not_scans() {
+    // A SCADA server connects to 100 PLCs that all answer.
+    let mut e = Engine::new();
+    for host in 1..=100 {
+        let plc = format!("10.0.7.{host}");
+        at(&mut e, host * 5, &syn("10.0.0.20", &plc, 502));
+        at(&mut e, host * 5 + 2, &tcp_full(&plc, "10.0.0.20", 502, 40000, b"", PLC_MAC, HMI_MAC, 0x12));
+    }
+    at(&mut e, 10_000, &syn("10.0.0.20", "10.0.7.1", 502));
+    // They lose power: it keeps trying.
+    for round in 0..5 {
+        for host in 1..=100 {
+            at(&mut e, 60_000 + round * 5000 + host, &syn("10.0.0.20", &format!("10.0.7.{host}"), 502));
+        }
+    }
+    // A workstation opens many internet connections, and one service is tried again and again.
+    for i in 1..=100 {
+        at(&mut e, 90_000 + i, &syn("10.0.0.21", &format!("93.184.{i}.10"), 443));
+        at(&mut e, 90_000 + i, &syn("10.0.0.22", "10.0.0.10", 502));
+    }
+    at(&mut e, 120_000, &syn("10.0.0.20", "10.0.7.1", 502));
+    // Only broadcasts are visible (ordinary switch port): requests without replies mean nothing.
+    for host in 1..=100 {
+        at(&mut e, 130_000 + host, &arp(1, ROUTER_MAC, "10.0.5.1", "00:00:00:00:00:00", &format!("10.0.5.{host}")));
+    }
+    at(&mut e, 140_000, &syn("10.0.0.20", "10.0.7.1", 502));
+    assert_eq!(network_titles(&mut e), Vec::<String>::new());
+    // The sensor's own discovery, seen by its capture interface.
+    e.expect_discovery(u32::from_be_bytes([10, 0, 0, 5]), T0 + 200_000);
+    for host in 1..=200 {
+        at(&mut e, 150_000 + host * 20, &syn("10.0.0.5", &format!("10.0.8.{host}"), 80));
+    }
+    at(&mut e, 160_000, &syn("10.0.0.20", "10.0.7.1", 502));
+    assert_eq!(network_titles(&mut e), Vec::<String>::new());
+}
+
+#[test]
+fn scan_tables_stay_bounded() {
+    let mut e = Engine::new();
+    for i in 0..30_000u32 {
+        let src = format!("10.{}.{}.9", i >> 8 & 0xFF, i & 0xFF);
+        at(&mut e, i as i64, &syn(&src, "10.0.0.10", (i % 60_000) as u16 + 1));
+    }
+    assert!(e.watched_sources() <= 4096);
+}
+
+#[test]
+fn a_flood_of_made_up_addresses_is_bounded() {
+    let mut e = Engine::new();
+    let limit = 3_000;
+    at(&mut e, 0, &tcp("10.0.0.20", "10.0.0.10", 50000, 502, &mbap(1, &[3, 0, 0, 0, 2])));
+    for i in 0..12_000u32 {
+        let src = format!("172.16.{}.{}", i >> 8 & 0xFF, i & 0xFF);
+        let smac = format!("02:00:00:{:02x}:{:02x}:{:02x}", i >> 16 & 0xFF, i >> 8 & 0xFF, i & 0xFF);
+        at(&mut e, i as i64, &udp_full(&src, "10.0.0.10", 40000, 9000 + (i % 7) as u16, b"x", &smac, PLC_MAC));
+        // The same address with ever new cards.
+        at(&mut e, i as i64, &udp_full("10.0.0.99", "10.0.0.10", 40000, 9000, b"x", &smac.replace("02:00", "02:01"), PLC_MAC));
+    }
+    let s = snap(&mut e);
+    assert!(s["stats"]["asset_count"].as_u64().unwrap() <= limit + 1);
+    assert!(titles(&s).iter().any(|t| t.starts_with("Asset limit reached")));
+    assert!(by_label(&s)["10.0.0.99"]["macs"].as_array().unwrap().len() <= 16);
+    // What was known before is still watched.
+    let stop = tcp("10.0.0.20", "10.0.0.10", 50000, 502, &mbap(0, &[0x5A, 0, 0x41]));
+    at(&mut e, 20_000, &stop);
+    assert_eq!(count_of(&snap(&mut e), "Schneider PLC Run State Change: UMAS Stop PLC"), 1);
+    // And so is a command from an address there was no room for.
+    at(&mut e, 21_000, &tcp("192.168.77.7", "10.0.0.10", 50000, 502, &mbap(0, &[0x5A, 0, 0x40])));
+    assert_eq!(count_of(&snap(&mut e), "Schneider PLC Run State Change: UMAS Start PLC"), 1);
+}

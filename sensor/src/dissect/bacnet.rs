@@ -365,15 +365,14 @@ pub fn dissect(payload: &[u8], _to_server: bool, out: &mut Vec<Finding>) {
         0x09..=0x0B => payload.get(4..),
         _ => None,
     };
-    match npdu.and_then(network_header) {
-        Some(n) => match n.application {
+    if let Some(n) = npdu.and_then(network_header) {
+        match n.application {
             Some(apdu) => {
                 let own = n.source.is_none() && payload[1] != 0x04; // else relayed by a router or BBMD
                 application(apdu, &n, own, &mut f);
             }
             None => f = f.op("Network Layer Message", SESSION),
-        },
-        None => {}
+        }
     }
     out.push(f);
 }

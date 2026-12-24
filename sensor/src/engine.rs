@@ -8,9 +8,10 @@ use crate::baseline::{self, Baseline, Item, Mode};
 use crate::profile::{Anomaly, LinkProfile, PointAnomaly, PointProfile};
 use crate::decode::{self, Frame, Transport};
 use crate::intel;
+use crate::netwatch::{self, NetWatch};
 use crate::osfp;
 use crate::stream::{Defragmenter, Reassembler, Segment};
-use crate::dissect::{self, base::{category_label, Finding, PointId, PointValue, ReadItem, CONTROL, PROGRAM}};
+use crate::dissect::{self, base::{category_label, Finding, PointId, PointValue, ReadItem, CONTROL, DISCOVERY, PROGRAM}};
 use crate::vulns::{risk_level, VulnDb, VulnMatch, CONFIRMED, LIKELY, POSSIBLE};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -146,6 +147,14 @@ pub struct ManualInfo {
 
 /// Distinct alerts kept (each one aggregates every repetition of the same event).
 const MAX_ALERTS: usize = if cfg!(test) { 300 } else { 50_000 };
+/// Addresses and conversations kept. A flood of made-up addresses must not exhaust memory; plants
+/// have a few thousand at most.
+const MAX_ASSETS: usize = if cfg!(test) { 3_000 } else { 100_000 };
+const MAX_LINKS: usize = if cfg!(test) { 6_000 } else { 300_000 };
+const ADDRESSES_PER_MAC: usize = 8;
+const MACS_PER_ASSET: usize = 16;
+/// Stands for every address beyond the limit.
+const OVERFLOW_ASSET: AssetKey = AssetKey::Ip(0);
 const ALERT_OVERFLOW_TITLE: &str = "Alert limit reached (new alerts aggregated here)";
 const OVERFLOW_RECENT: usize = 50;
 /// SIEM events per summary/overflow alert between two drains of the queue (the rest are batched).
@@ -391,6 +400,11 @@ pub struct Engine {
     /// Pieces of split PDUs and fragmented datagrams waiting for the rest.
     streams: Reassembler,
     fragments: Defragmenter,
+    netwatch: NetWatch,
+    /// The frame comes from the sensor's own LAN discovery, not from the wire.
+    own_probe: bool,
+    /// Discovery runs from this address until then: its connection attempts are not a scan.
+    discovery: Option<(u32, i64)>,
     sym_unknown: Sym,
     sym_empty: Sym,
     /// Bumped on every mutation; lets the API skip rebuilding unchanged snapshots.
@@ -465,6 +479,9 @@ impl Engine {
             findings: Vec::with_capacity(8),
             streams: Reassembler::default(),
             fragments: Defragmenter::default(),
+            netwatch: NetWatch::default(),
+            own_probe: false,
+            discovery: None,
             sym_unknown,
             sym_empty,
             generation: 0,
@@ -515,6 +532,24 @@ impl Engine {
         self.findings = findings;
     }
 
+    /// A frame describing what the sensor's own LAN discovery found. Its hardware addresses may be
+    /// made up, so it is not evidence about the network's behaviour.
+    pub fn process_probe(&mut self, data: &[u8], ts_ms: i64) {
+        self.own_probe = true;
+        self.process_raw(data, ts_ms);
+        self.own_probe = false;
+    }
+
+    /// LAN discovery is about to run from this address (seen again by the capture interface).
+    pub fn expect_discovery(&mut self, ip: u32, until_ms: i64) {
+        self.discovery = Some((ip, until_ms));
+    }
+
+    #[cfg(test)]
+    pub fn watched_sources(&self) -> usize {
+        self.netwatch.sources()
+    }
+
     #[cfg(test)]
     pub fn pending_streams(&self) -> (usize, usize) {
         self.streams.usage()
@@ -531,6 +566,9 @@ impl Engine {
         self.observe(frame, findings);
         if frame.ts_ms > self.clock {
             self.clock = frame.ts_ms;
+        }
+        for event in self.netwatch.check(self.clock) {
+            self.network_alert(event, self.clock);
         }
         if self.clock >= self.next_external_sweep {
             self.next_external_sweep = self.clock + 60_000;
@@ -684,6 +722,96 @@ impl Engine {
         }
     }
 
+    // ------------------------------------------------------ attacks on the network
+    fn watch_arp(&mut self, frame: &Frame, ip: u32, now: i64) {
+        if self.own_probe {
+            return;
+        }
+        let opcode = decode::be16(frame.payload, 6);
+        let target = frame.dst_ip.filter(|t| decode::is_unicast_ip(*t) && *t != ip);
+        let request_for = target.filter(|_| opcode == Some(1) && !self.is_discovery(ip, now));
+        let reply_to = target.filter(|_| opcode == Some(2));
+        let event = self.netwatch.arp(frame.vlan.unwrap_or(0), ip, frame.src_mac, request_for, reply_to, now);
+        if let Some(event) = event {
+            self.network_alert(event, now);
+        }
+    }
+
+    #[inline]
+    fn watch_ip(&mut self, frame: &Frame, src: u32, now: i64) {
+        if self.own_probe {
+            return;
+        }
+        self.netwatch.active(frame.vlan.unwrap_or(0), src, frame.src_mac, now);
+        if frame.transport != Transport::Tcp || frame.tcp_flags & 0x06 == 0 {
+            return;
+        }
+        // Clients opening many connections to the internet are ordinary; inside the plant they are not.
+        let dst = frame.dst_ip.unwrap_or(0);
+        let client_and_server = if frame.tcp_flags & 0x16 == 0x02 { (src, dst) } else { (dst, src) };
+        if !decode::is_unicast_ip(dst) || self.is_internet(client_and_server.1) || self.is_discovery(client_and_server.0, now) {
+            return;
+        }
+        if let Some(event) = self.netwatch.tcp(src, dst, frame.src_port, frame.dst_port, frame.tcp_flags, now) {
+            self.network_alert(event, now);
+        }
+    }
+
+    fn is_discovery(&self, ip: u32, now: i64) -> bool {
+        self.discovery.is_some_and(|(from, until)| from == ip && now <= until)
+    }
+
+    fn network_alert(&mut self, event: netwatch::Event, now: i64) {
+        const LISTED: usize = 50;
+        let addresses = |list: &[u32]| Value::from(list.iter().take(LISTED).map(|ip| decode::ip_string(*ip)).collect::<Vec<_>>());
+        let (severity, title, proto, op, src, dst, details, repeat) = match event {
+            netwatch::Event::ArpConflict { ip, first_mac, second_mac } => {
+                // The newcomer's own address, when it is known to have exactly one besides this.
+                let own = self.mac_ips.get(&second_mac).and_then(|ips| match ips.iter().filter(|x| **x != ip).collect::<Vec<_>>()[..] {
+                    [only] => Some(AssetKey::Ip(*only)),
+                    _ => None,
+                }).filter(|k| self.assets.contains_key(k));
+                let victim = AssetKey::Ip(ip);
+                ("high", "ARP spoofing or duplicate IP address", "ARP", "ARP conflict", own.unwrap_or(victim), own.map(|_| victim),
+                 vec![("ip".into(), decode::ip_string(ip).into()), ("first_mac".into(), decode::mac_string(first_mac).into()),
+                      ("second_mac".into(), decode::mac_string(second_mac).into())], false)
+            }
+            netwatch::Event::MacChanged { ip, old_mac, new_mac } => {
+                if self.learning {
+                    return;
+                }
+                ("medium", "IP address moved to another network card", "ARP", "MAC address change", AssetKey::Ip(ip), None,
+                 vec![("previous_mac".into(), decode::mac_string(old_mac).into()),
+                      ("new_mac".into(), decode::mac_string(new_mac).into())], false)
+            }
+            netwatch::Event::PortScan { src, dst, ports, repeat } =>
+                ("high", "Port scan", "TCP", "Scan", AssetKey::Ip(src), Some(AssetKey::Ip(dst)),
+                 vec![("port_count".into(), ports.len().into()),
+                      ("ports".into(), Value::from(ports.into_iter().take(LISTED).collect::<Vec<_>>()))], repeat),
+            netwatch::Event::Sweep { src, port, hosts, repeat } => {
+                let mut details = vec![("host_count".to_string(), Value::from(hosts.len())), ("hosts".into(), addresses(&hosts))];
+                if let Some(port) = port {
+                    details.push(("port".into(), format!("{port}/TCP").into()));
+                }
+                ("high", "Network sweep", if port.is_some() { "TCP" } else { "ARP" }, "Scan", AssetKey::Ip(src), None, details, repeat)
+            }
+        };
+        let (title, proto, op) = (self.syms.intern(title), self.syms.intern(proto), self.syms.intern(op));
+        let key = AlertKey { title, src, dst };
+        let category = if self.syms.get(op) == "Scan" { DISCOVERY } else { "" };
+        if !(repeat && self.alerts.contains_key(&key)) {
+            self.alert(severity, title, proto, op, src, dst, now, category, details.clone(), None);
+        }
+        if let Some(alert) = self.alerts.get_mut(&key) {
+            alert.anomaly = true;
+            alert.details = details; // the scan as far as it has got
+            if !alert.dirty {
+                alert.dirty = true;
+                self.dirty_alerts.push(key);
+            }
+        }
+    }
+
     fn check_silences(&mut self, now: i64) {
         let mut found = Vec::new();
         for (key, link) in self.links.iter_mut() {
@@ -757,6 +885,7 @@ impl Engine {
                 let key = self.asset_for_ip(ip, now);
                 let arp = self.syms.intern("ARP");
                 self.touch(key, frame.size, now, Some(arp));
+                self.watch_arp(frame, ip, now);
                 self.bind_mac(key, frame.src_mac, ip);
             }
             return;
@@ -773,6 +902,7 @@ impl Engine {
                 return;
             }
             src = self.asset_for_ip(sip, now);
+            self.watch_ip(frame, sip, now);
             self.bind_mac(src, frame.src_mac, sip);
             let dip = frame.dst_ip.unwrap_or(0);
             dst = if decode::is_unicast_ip(dip) { Some(self.asset_for_ip(dip, now)) } else { None };
@@ -1412,11 +1542,29 @@ impl Engine {
     }
 
     fn asset_for_ip(&mut self, ip: u32, now: i64) -> AssetKey {
-        let key = AssetKey::Ip(ip);
-        if !self.assets.contains_key(&key) {
-            self.new_asset(key, now);
+        self.known_or_new(AssetKey::Ip(ip), now)
+    }
+
+    /// The asset itself, created if need be, or the stand-in once the table is full.
+    fn known_or_new(&mut self, key: AssetKey, now: i64) -> AssetKey {
+        if self.assets.contains_key(&key) {
+            return key;
         }
-        key
+        if self.assets.len() < MAX_ASSETS {
+            self.new_asset(key, now);
+            return key;
+        }
+        self.table_full("Asset limit reached (new addresses are not recorded)", MAX_ASSETS, now);
+        if !self.assets.contains_key(&OVERFLOW_ASSET) {
+            self.new_asset(OVERFLOW_ASSET, now);
+        }
+        OVERFLOW_ASSET
+    }
+
+    fn table_full(&mut self, title: &str, limit: usize, now: i64) {
+        let title = self.syms.intern(title);
+        self.alert("high", title, self.sym_empty, self.sym_empty, OVERFLOW_ASSET, None, now, "",
+                   vec![("limit".into(), limit.into())], None);
     }
 
     fn asset_for_mac(&mut self, mac: u64, now: i64) -> AssetKey {
@@ -1425,19 +1573,28 @@ impl Engine {
                 return AssetKey::Ip(ips[0]);
             }
         let key = AssetKey::Mac(mac);
-        if !self.assets.contains_key(&key) {
-            self.new_asset(key, now);
+        if self.assets.contains_key(&key) {
+            return key;
+        }
+        let key = self.known_or_new(key, now);
+        if key == AssetKey::Mac(mac) {
             self.assets.get_mut(&key).unwrap().macs.push(mac);
         }
         key
     }
 
     fn bind_mac(&mut self, asset: AssetKey, mac: u64, ip: u32) {
-        if !decode::is_unicast_mac(mac) {
+        if !decode::is_unicast_mac(mac) || asset == OVERFLOW_ASSET {
+            return;
+        }
+        if self.mac_ips.len() >= MAX_ASSETS * 2 && !self.mac_ips.contains_key(&mac) {
             return;
         }
         let ips = self.mac_ips.entry(mac).or_default();
         if !ips.contains(&ip) {
+            if ips.len() >= ADDRESSES_PER_MAC {
+                return; // known to be a router: every further address behind it is no news
+            }
             ips.push(ip);
             if ips.len() == 2 {
                 // One MAC behind several IPs: a router/gateway. Un-attribute it from every host.
@@ -1457,6 +1614,9 @@ impl Engine {
         }
         let a = self.assets.get_mut(&asset).unwrap();
         if !a.macs.contains(&mac) {
+            if a.macs.len() >= MACS_PER_ASSET {
+                a.macs.remove(0);
+            }
             a.macs.push(mac);
             self.mark_asset(asset);
             if let Some(info) = self.pending_hosts.remove(&mac) {
@@ -1471,6 +1631,9 @@ impl Engine {
 
     fn promote_mac_asset(&mut self, asset: AssetKey, ip: u32, mac: u64, now: i64) -> AssetKey {
         let target = self.asset_for_ip(ip, now);
+        if target == OVERFLOW_ASSET {
+            return asset;
+        }
         self.bind_mac(target, mac, ip);
         if asset != target && self.assets.contains_key(&asset) {
             self.merge(asset, target);
@@ -1616,6 +1779,10 @@ impl Engine {
             return;
         }
         let key = LinkKey { client: src, server: dst, proto };
+        if self.links.len() >= MAX_LINKS && !self.links.contains_key(&key) {
+            self.table_full("Link limit reached (new conversations are not recorded)", MAX_LINKS, now);
+            return;
+        }
         let op = match operation {
             Some(op) if !op.is_empty() => Some(self.syms.intern(op)),
             _ => None,
@@ -2528,6 +2695,10 @@ impl Engine {
                 (None, _) if a.anomaly && title.starts_with("Process value out of range") => "NE-PROCESS-RANGE".to_string(),
                 (None, _) if a.anomaly && title.starts_with("Unlearned state value") => "NE-PROCESS-STATE".to_string(),
                 (None, _) if a.anomaly && title.starts_with("Write to unlearned address") => "NE-PROCESS-NEWPOINT".to_string(),
+                (None, "ARP conflict") => "NE-NET-ARPSPOOF".to_string(),
+                (None, "MAC address change") => "NE-NET-MACMOVE".to_string(),
+                (None, "Scan") if title == "Port scan" => "NE-NET-SCAN".to_string(),
+                (None, "Scan") => "NE-NET-SWEEP".to_string(),
                 (None, _) if a.anomaly && title.starts_with("Communication stopped") => "NE-ANOMALY-SILENCE".to_string(),
                 (None, _) if a.anomaly && title.starts_with("Polling interval changed") => "NE-ANOMALY-INTERVAL".to_string(),
                 (None, _) if a.anomaly => "NE-ANOMALY-VOLUME".to_string(),

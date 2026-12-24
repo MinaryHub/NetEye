@@ -47,7 +47,7 @@ pub struct Frame<'a> {
     pub ttl: u8,
     pub tcp_window: u16,
     pub tcp_options: &'a [u8],
-    /// L4 payload for TCP/UDP, L2 payload for non-IP frames.
+    /// L4 payload for TCP/UDP, the ARP packet, L2 payload for other non-IP frames.
     pub payload: &'a [u8],
 }
 
@@ -154,6 +154,7 @@ pub fn decode(data: &[u8], ts_ms: i64) -> Option<Frame<'_>> {
         frame.src_ip = Some(be32(arp, 14)?);
         frame.dst_mac = mac_at(arp, 18);
         frame.dst_ip = Some(be32(arp, 24)?);
+        frame.payload = arp;
         return Some(frame);
     }
     if frame.ethertype != 0x0800 {
