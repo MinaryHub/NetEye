@@ -3,6 +3,14 @@
 All notable changes to NetEye will be documented in this file.
 
 ## [Unreleased]
+### Visualization
+- **Activity**: Traffic, commands that change a device, and detections by severity on one time axis, from the last hour to 90 days or for each imported capture. Drag to zoom, click a column to list the alerts of that time, or switch to a table. Times without capture stay empty instead of reading as zero.
+- **Communication Matrix**: Who starts conversations with whom, by packets or by commands only, grouped by subnet, with open alerts marked.
+- **Rankings**: Protocols, command senders, alert sources by severity, and assets at risk; each entry leads to the map or the alerts.
+- **Process values**: The asset panel draws the recent course of each register or tag against its learned range. Values outside it are marked and listed first.
+- **Network Map**: Links show their protocols, packets and commands when pointed at; the main assets keep a readable name when zoomed out; the side panel follows the map's height.
+- The sensor keeps this history within fixed limits (10 s steps for 6 hours, 1 min for 2 days, 1 h for 90 days) and in the database. New: `GET /api/history`, `GET /api/points`, and `commands` per link in the snapshot.
+
 ### Detection
 - **Reassembly**: Industrial messages split over several TCP segments (Modbus, S7/MMS, EtherNet/IP, DNP3, IEC 104, FINS, SLMP, and the TLS ClientHello), S7 messages split over COTP packets, and IPv4 fragments are now put together before analysis. Previously a PLC Stop cut in two raised no alert. If the end of a message is never captured, its beginning is still checked for dangerous commands. All flows and buffers are bounded.
 - **BACnet/IP and Omron FINS**: Full dissection instead of detection by port: control, program and configuration commands raise alerts, vendor/model/firmware are read, and present values or memory writes are learned.
@@ -24,6 +32,7 @@ All notable changes to NetEye will be documented in this file.
 - `tools/differential.py` no longer compares wording: the reference engine is in Korean and the sensor in English, so every capture with alerts was reported as different.
 
 ### Upgrade notes
+- Activity history and command counts start with this version; they cannot be derived from older data.
 - BACnet and FINS commands now have real names. Sites already in detection mode will see each of them once as a new command: use `Learn`, or relearn the baseline.
 - Isolated cells that reuse the same IP addresses without distinct VLANs, mirrored to one sensor, can appear as duplicate addresses.
 

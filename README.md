@@ -19,6 +19,7 @@
 - **Industrial Protocol DPI**: Deeply dissects Modbus/TCP & Schneider UMAS, Siemens S7comm / ISO-TSAP, EtherNet/IP & CIP, DNP3, IEC 60870-5-104, IEC 61850 (GOOSE, MMS, Sampled Values), PROFINET DCP/RT, OPC UA, BACnet/IP, Omron FINS, and Mitsubishi MELSEC. Messages split over several TCP segments or IP fragments are reassembled first.
 - **Passive Asset & OS Identification**: Extracts vendor, model/order number, firmware, serial number, and station name directly from protocol responses, plus passive OS/hostname fingerprinting (DHCP, NetBIOS, mDNS, LLMNR, HTTP, SSH, SSDP, TCP SYN).
 - **Real-Time Network Topology**: High-FPS interactive Canvas map supporting **Subnet Groups**, **Purdue Model (L0–L5)**, and **Force-Directed** layouts with live packet flow animation.
+- **Activity Timeline & Insights**: Traffic, device-changing commands and detections on one zoomable time axis (up to 90 days, and per imported capture), a client/server **communication matrix**, rankings of protocols, command senders and alert sources, and the course of each process value against its learned range.
 - **Policy, Baseline & Process-Value Anomaly Detection**:
   - Alerts immediately on risky industrial commands (PLC Stop, program download/upload, firmware updates, CIP Identity Reset, DCP Factory Reset, DNP3 Cold Restart, IEC 104 Remote Control).
   - Learns normal assets, links, commands, traffic volume/polling cadence, and **process register/tag value ranges** to catch setpoint tampering and unlearned writes.
