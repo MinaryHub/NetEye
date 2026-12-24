@@ -4,7 +4,8 @@
 //! A command cut in two is still executed by the device, so it must be recognised here as well.
 //! Nothing is kept for conversations whose segments carry whole PDUs, which is nearly all industrial
 //! traffic: state exists only between the first and the last piece of a split PDU, and it is bounded
-//! in flows, bytes and time.
+//! in flows, bytes and time. When the last piece never comes (mirror ports do lose packets), the
+//! beginning is handed over by itself: it usually names the command.
 
 use crate::decode::{be16, be32, le16, FragmentInfo, Frame, Transport};
 use crate::dissect::{enip, iso_tsap, misc, modbus, omron, power};
@@ -16,7 +17,9 @@ const MAX_FLOW_BYTES: usize = 72 * 1024;
 const MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 /// Segments of one flow kept while an earlier one is still missing.
 const MAX_HELD: usize = 8;
-const FLOW_TIMEOUT_MS: i64 = 30_000;
+const FLOW_TIMEOUT_MS: i64 = 5_000;
+/// A shorter beginning does not say which command it is.
+const MIN_REMAINS: usize = 8;
 
 const SYN_OR_RST: u8 = 0x06;
 
@@ -193,6 +196,12 @@ pub enum Segment {
     Joined(Vec<u8>),
 }
 
+/// The beginning of a message whose end never came.
+pub struct Remains {
+    pub frame: Frame<'static>,
+    pub data: Vec<u8>,
+}
+
 type FlowKey = (u32, u32, u16, u16);
 
 struct Flow {
@@ -203,6 +212,7 @@ struct Flow {
     next_seq: u32,
     held: Vec<(u32, Vec<u8>)>,
     last: i64,
+    envelope: Frame<'static>,
 }
 
 impl Flow {
@@ -227,15 +237,15 @@ impl Flow {
 
     /// The missing piece is not coming (lost by the mirror port, usually): recover the whole PDUs
     /// among the segments held since, and carry on from the last of them.
-    fn give_up(&mut self) -> Vec<u8> {
+    fn give_up(&mut self, remains: &mut Vec<Remains>) -> Vec<u8> {
         let base = self.next_seq;
         let mut held = std::mem::take(&mut self.held);
         held.sort_by_key(|(seq, _)| seq.wrapping_sub(base));
-        self.buffer.clear();
+        self.abandon(remains);
         let mut data = Vec::new();
         for (seq, piece) in held {
             if seq != self.next_seq {
-                self.buffer.clear();
+                self.abandon(remains);
             }
             self.buffer.extend_from_slice(&piece);
             self.next_seq = seq.wrapping_add(piece.len() as u32);
@@ -246,6 +256,14 @@ impl Flow {
             }
         }
         data
+    }
+
+    /// The buffered beginning will not be completed.
+    fn abandon(&mut self, remains: &mut Vec<Remains>) {
+        let data = std::mem::take(&mut self.buffer);
+        if data.len() >= MIN_REMAINS {
+            remains.push(Remains { frame: Frame { ts_ms: self.last, ..self.envelope }, data });
+        }
     }
 
     fn hold(&mut self, seq: u32, data: &[u8]) {
@@ -262,9 +280,38 @@ impl Flow {
 pub struct Reassembler {
     flows: FxHashMap<FlowKey, Flow>,
     bytes: usize,
+    remains: Vec<Remains>,
+    next_expiry: i64,
 }
 
 impl Reassembler {
+    /// Beginnings of messages that were given up since the last call.
+    pub fn take_remains(&mut self) -> Vec<Remains> {
+        std::mem::take(&mut self.remains)
+    }
+
+    /// Give up what has waited too long, or (`all`) everything: no more packets are coming.
+    pub fn expire(&mut self, now: i64, all: bool) {
+        // Packet time may jump back (an old capture imported during live capture): look again then.
+        if self.flows.is_empty() || !all && (self.next_expiry - 1000..self.next_expiry).contains(&now) {
+            return;
+        }
+        self.next_expiry = now + 1000;
+        self.drop_flows(|f| all || now - f.last > FLOW_TIMEOUT_MS);
+    }
+
+    fn drop_flows(&mut self, stale: impl Fn(&Flow) -> bool) {
+        let remains = &mut self.remains;
+        self.flows.retain(|_, f| {
+            let stale = stale(f);
+            if stale {
+                f.abandon(remains);
+            }
+            !stale
+        });
+        self.bytes = self.flows.values().map(Flow::size).sum();
+    }
+
     #[cfg(test)]
     pub fn usage(&self) -> (usize, usize) {
         assert_eq!(self.bytes, self.flows.values().map(Flow::size).sum::<usize>());
@@ -284,9 +331,9 @@ impl Reassembler {
         let mut flow = if self.flows.is_empty() { None } else { self.take(&key) };
         // A new connection, a reset, or a stale leftover: whatever was waiting is void. Bytes the
         // capture itself cut off leave a hole that cannot be filled.
-        if reset || frame.truncated
-            || flow.as_ref().is_some_and(|f| (frame.ts_ms - f.last).abs() > FLOW_TIMEOUT_MS) {
-            flow = None;
+        let stale = |f: &Flow| (frame.ts_ms - f.last).abs() > FLOW_TIMEOUT_MS;
+        if let Some(mut void) = flow.take_if(|f| reset || frame.truncated || stale(f)) {
+            void.abandon(&mut self.remains);
         }
         if payload.is_empty() || frame.truncated {
             return Segment::AsIs;
@@ -314,9 +361,8 @@ impl Reassembler {
             let middle = ages.len() / 2;
             if let Some((_, median, _)) = (!ages.is_empty()).then(|| ages.select_nth_unstable(middle)) {
                 let median = *median;
-                self.flows.retain(|_, f| f.last > median);
+                self.drop_flows(|f| f.last <= median);
             }
-            self.bytes = self.flows.values().map(Flow::size).sum();
         }
         self.bytes += size;
         self.flows.insert(key, flow);
@@ -330,7 +376,7 @@ impl Reassembler {
         let held = held.map(|f| f.held).unwrap_or_default();
         let next_seq = seq.wrapping_add(payload.len() as u32);
         if !found.partial {
-            let mut flow = Flow { protocol, buffer: Vec::new(), next_seq, held, last: frame.ts_ms };
+            let mut flow = Flow { protocol, buffer: Vec::new(), next_seq, held, last: frame.ts_ms, envelope: frame.envelope() };
             if found.whole == 0 && by_port.is_some() {
                 // Not the start of a PDU: perhaps the end of one whose beginning arrives late.
                 flow.hold(seq, payload);
@@ -338,7 +384,8 @@ impl Reassembler {
             self.keep(key, flow);
             return Segment::AsIs;
         }
-        let mut flow = Flow { protocol, buffer: payload[found.whole..].to_vec(), next_seq, held, last: frame.ts_ms };
+        let mut flow = Flow { protocol, buffer: payload[found.whole..].to_vec(), next_seq, held, last: frame.ts_ms,
+                              envelope: frame.envelope() };
         flow.drain_held();
         let joined = walk(protocol, &flow.buffer);
         if joined.whole > 0 {
@@ -381,7 +428,7 @@ impl Reassembler {
             if ahead > 0 {
                 flow.hold(seq, payload);
                 if flow.held.len() >= MAX_HELD {
-                    let data = flow.give_up();
+                    let data = flow.give_up(&mut self.remains);
                     self.keep(key, flow);
                     return if data.is_empty() { Segment::Wait } else { Segment::Joined(data) };
                 }
@@ -418,7 +465,7 @@ impl Reassembler {
 const MAX_DATAGRAMS: usize = 512;
 const MAX_FRAGMENT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PIECES: usize = 512;
-const DATAGRAM_TIMEOUT_MS: i64 = 30_000;
+const DATAGRAM_TIMEOUT_MS: i64 = 5_000;
 
 #[derive(Default)]
 struct Datagram {
@@ -435,9 +482,37 @@ struct Datagram {
 pub struct Defragmenter {
     datagrams: FxHashMap<(u32, u32, u16, u8), Datagram>,
     bytes: usize,
+    remains: Vec<(Vec<u8>, i64)>,
+    next_expiry: i64,
 }
 
 impl Defragmenter {
+    /// Packets cut short, up to their first missing fragment, given up since the last call.
+    pub fn take_remains(&mut self) -> Vec<(Vec<u8>, i64)> {
+        std::mem::take(&mut self.remains)
+    }
+
+    /// See `Reassembler::expire`.
+    pub fn expire(&mut self, now: i64, all: bool) {
+        if self.datagrams.is_empty() || !all && (self.next_expiry - 1000..self.next_expiry).contains(&now) {
+            return;
+        }
+        self.next_expiry = now + 1000;
+        self.drop_datagrams(|d| all || now - d.started > DATAGRAM_TIMEOUT_MS);
+    }
+
+    fn drop_datagrams(&mut self, stale: impl Fn(&Datagram) -> bool) {
+        let remains = &mut self.remains;
+        self.datagrams.retain(|_, d| {
+            let stale = stale(d);
+            if stale {
+                remains.extend(d.beginning().map(|packet| (packet, d.started)));
+            }
+            !stale
+        });
+        self.bytes = self.datagrams.values().map(|d| d.bytes).sum();
+    }
+
     /// Add one fragment; the complete packet is returned with the last missing one.
     pub fn push(&mut self, data: &[u8], info: FragmentInfo, now: i64) -> Option<Vec<u8>> {
         let key = (info.src, info.dst, info.id, info.proto);
@@ -466,11 +541,10 @@ impl Defragmenter {
             return Some(packet);
         }
         if self.datagrams.len() >= MAX_DATAGRAMS || self.bytes + d.bytes > MAX_FRAGMENT_BYTES {
-            self.datagrams.retain(|_, d| (now - d.started).abs() < 1000);
-            if self.datagrams.len() >= MAX_DATAGRAMS || self.datagrams.values().map(|d| d.bytes).sum::<usize>() > MAX_FRAGMENT_BYTES / 2 {
-                self.datagrams.clear();
+            self.drop_datagrams(|d| (now - d.started).abs() >= 1000);
+            if self.datagrams.len() >= MAX_DATAGRAMS || self.bytes > MAX_FRAGMENT_BYTES / 2 {
+                self.drop_datagrams(|_| true);
             }
-            self.bytes = self.datagrams.values().map(|d| d.bytes).sum();
         }
         self.bytes += d.bytes;
         self.datagrams.insert(key, d);
@@ -481,7 +555,24 @@ impl Defragmenter {
 impl Datagram {
     fn assemble(&mut self) -> Option<Vec<u8>> {
         let total = self.total?;
-        if self.header.is_empty() || self.bytes < total {
+        if self.bytes < total {
+            return None;
+        }
+        let mut packet = self.beginning()?;
+        let whole = self.header.len() + total;
+        if packet.len() < whole {
+            return None; // a hole
+        }
+        packet.truncate(whole);
+        let ip = self.ip_offset;
+        let ip_len = (packet.len() - ip) as u16;
+        packet[ip + 2..ip + 4].copy_from_slice(&ip_len.to_be_bytes());
+        Some(packet)
+    }
+
+    /// The packet up to the first missing fragment.
+    fn beginning(&mut self) -> Option<Vec<u8>> {
+        if self.header.is_empty() {
             return None;
         }
         self.pieces.sort_by_key(|(at, _)| *at);
@@ -490,19 +581,15 @@ impl Datagram {
         for (at, piece) in &self.pieces {
             let have = packet.len() - base;
             if *at > have {
-                return None; // a hole
+                break;
             }
             if at + piece.len() > have {
                 packet.extend_from_slice(&piece[have - at..]);
             }
         }
-        packet.truncate(base + total);
-        let ip_len = packet.len() - self.ip_offset;
-        if packet.len() < base + total || ip_len > u16::MAX as usize {
-            return None;
-        }
         let ip = self.ip_offset;
-        packet[ip + 2..ip + 4].copy_from_slice(&(ip_len as u16).to_be_bytes());
+        let ip_len = u16::try_from(packet.len() - ip).ok()?;
+        packet[ip + 2..ip + 4].copy_from_slice(&ip_len.to_be_bytes());
         packet[ip + 6..ip + 8].copy_from_slice(&[0, 0]);
         Some(packet)
     }

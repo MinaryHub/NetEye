@@ -1557,6 +1557,64 @@ fn a_segment_lost_by_the_mirror_port_does_not_blind_the_connection() {
 }
 
 #[test]
+fn a_command_whose_end_is_never_captured_is_still_reported() {
+    // Everything that names the command is in the first piece; the rest is lost.
+    let long = tpkt_cotp(&s7_header(1, 7, &PLC_STOP, &[0; 400]));
+    let (head, title) = (&long[..60], "S7 PLC Stop Command");
+    let details = |s: &Value| s["alerts"][0]["details"]["incomplete"].is_string();
+    let start = |e: &mut Engine| {
+        e.process_raw(&segment(102, 100, head), T0);
+        assert_eq!(count_of(&snap(e), title), 0, "waits for the rest first");
+    };
+    // Any later packet,
+    let mut e = Engine::new();
+    start(&mut e);
+    for i in 1..8 {
+        e.process_raw(&tcp("10.0.0.50", "10.0.0.51", 50000, 8080, b"x"), T0 + i * 1000);
+    }
+    assert_eq!(count_of(&snap(&mut e), title), 1);
+    assert!(details(&snap(&mut e)));
+    assert_eq!(e.pending_streams(), (0, 0));
+    // the end of the capture,
+    let mut e = Engine::new();
+    start(&mut e);
+    e.finish_streams();
+    e.finish_streams();
+    let s = snap(&mut e);
+    assert_eq!((count_of(&s, title), &s["links"][0]["packets"]), (1, &json!(1)));
+    // a new connection, or segments that show the gap.
+    let syn = tcp_full("10.0.0.40", "10.0.0.11", 50100, 102, b"", HMI_MAC, PLC_MAC, 0x02);
+    let mut e = Engine::new();
+    start(&mut e);
+    e.process_raw(&syn, T0 + 10);
+    assert_eq!(count_of(&snap(&mut e), title), 1);
+    let mut e = Engine::new();
+    start(&mut e);
+    for i in 0..8 {
+        e.process_raw(&segment(102, 9000 + i * 50, &long[..50]), T0 + 10);
+    }
+    e.finish_streams();
+    assert!(count_of(&snap(&mut e), title) >= 1);
+    // A message that is completed after all counts once.
+    let mut e = Engine::new();
+    start(&mut e);
+    e.process_raw(&segment(102, 160, &long[60..]), T0 + 10);
+    e.finish_streams();
+    assert_eq!(count_of(&snap(&mut e), title), 1);
+    assert!(!details(&snap(&mut e)));
+    // An IP fragment that stays alone.
+    let mut packet = segment(102, 100, &long);
+    packet.truncate(34 + 80);
+    packet[16..18].copy_from_slice(&100u16.to_be_bytes());
+    packet[20..22].copy_from_slice(&0x2000u16.to_be_bytes());
+    let mut e = Engine::new();
+    e.process_raw(&packet, T0);
+    assert_eq!(count_of(&snap(&mut e), title), 0);
+    e.finish_streams();
+    assert_eq!(count_of(&snap(&mut e), title), 1);
+}
+
+#[test]
 fn cotp_fragments_are_one_s7_message() {
     let s7 = s7_header(1, 7, &PLC_STOP, &[]);
     let tpkt = |eot: u8, data: &[u8]| {
@@ -1603,6 +1661,12 @@ fn fragmented_datagrams_are_put_together() {
             h[20..22].copy_from_slice(&((i * size / 8) as u16 | (more as u16) << 13).to_be_bytes());
             [h, chunk.to_vec()].concat()
         }).collect()
+    };
+    // The fragments of a datagram travel back to back.
+    let run = |frames: &[Vec<u8>]| {
+        let mut e = Engine::new();
+        frames.iter().enumerate().for_each(|(i, f)| e.process_raw(f, T0 + i as i64));
+        snap(&mut e)
     };
     let title = "S7 PLC Stop Command";
     let mut parts = fragments(&segment(102, 100, &s7_stop()), 8);

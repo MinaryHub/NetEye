@@ -10,7 +10,7 @@ use crate::decode::{self, Frame, Transport};
 use crate::intel;
 use crate::netwatch::{self, NetWatch};
 use crate::osfp;
-use crate::stream::{Defragmenter, Reassembler, Segment};
+use crate::stream::{Defragmenter, Reassembler, Remains, Segment};
 use crate::dissect::{self, base::{category_label, Finding, PointId, PointValue, ReadItem, CONTROL, DISCOVERY, PROGRAM}};
 use crate::vulns::{risk_level, VulnDb, VulnMatch, CONFIRMED, LIKELY, POSSIBLE};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -532,6 +532,50 @@ impl Engine {
         dissect::dissect(&view, &mut findings);
         self.apply(&frame, &mut findings);
         self.findings = findings;
+        self.streams.expire(ts_ms, false);
+        self.fragments.expire(ts_ms, false);
+        self.inspect_remains();
+    }
+
+    /// No more packets are coming (end of a capture file, silent interface): look at the beginnings
+    /// of messages that are still incomplete.
+    pub fn finish_streams(&mut self) {
+        self.streams.expire(0, true);
+        self.fragments.expire(0, true);
+        self.inspect_remains();
+    }
+
+    /// Messages whose end was never captured. The beginning is enough to recognise a dangerous
+    /// command; names, versions and values in it may be cut short and are not used.
+    fn inspect_remains(&mut self) {
+        for (packet, ts_ms) in self.fragments.take_remains() {
+            if let Some(frame) = decode::decode(&packet, ts_ms) {
+                self.inspect_beginning(&Frame { size: 0, ..frame });
+            }
+        }
+        for Remains { frame, data } in self.streams.take_remains() {
+            let envelope: Frame = frame;
+            self.inspect_beginning(&Frame { payload: &data, ..envelope });
+        }
+    }
+
+    fn inspect_beginning(&mut self, frame: &Frame) {
+        let (Some(src), Some(dst)) = (frame.src_ip, frame.dst_ip) else { return };
+        if !decode::is_unicast_ip(src) || !decode::is_unicast_ip(dst) {
+            return;
+        }
+        let mut findings = Vec::new();
+        dissect::dissect(frame, &mut findings);
+        for f in findings.iter_mut().filter(|f| f.alert.is_some()) {
+            f.identity = Default::default();
+            f.values.clear();
+            (f.read_request, f.read_response) = (None, None);
+            f.detail("incomplete", dissect::base::Detail::Static("the rest of this message was not captured"));
+            let (src, dst) = (self.asset_for_ip(src, frame.ts_ms), self.asset_for_ip(dst, frame.ts_ms));
+            self.apply_finding(frame, f, src, Some(dst), frame.ts_ms);
+            self.stats.dissected += 1;
+            self.generation += 1;
+        }
     }
 
     /// A frame describing what the sensor's own LAN discovery found. Its hardware addresses may be
@@ -1793,8 +1837,10 @@ impl Engine {
             key, packets: 0, packets_back: 0, bytes: 0, first_seen: now, last_seen: now,
             operations: Vec::new(), categories: Vec::new(), profile: LinkProfile::default(), dirty: false,
         });
-        link.packets += 1;
-        link.packets_back += back as u64;
+        // Size 0: an incomplete message looked at once more; its packets are already counted.
+        let counted = size == 0 && link.packets > 0;
+        link.packets += !counted as u64;
+        link.packets_back += (back && !counted) as u64;
         link.bytes += size as u64;
         link.last_seen = link.last_seen.max(now);
         if let Some(op) = op {
@@ -1814,7 +1860,8 @@ impl Engine {
             self.dirty_links.push(key);
         }
         let learning = self.learning;
-        let anomalies = self.links.get_mut(&key).map(|l| l.profile.observe(now, check_op, learning)).unwrap_or_default();
+        let anomalies = self.links.get_mut(&key).filter(|_| !counted)
+            .map(|l| l.profile.observe(now, check_op, learning)).unwrap_or_default();
         for anomaly in anomalies {
             self.anomaly_alert(key, anomaly, now);
         }

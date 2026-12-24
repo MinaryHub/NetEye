@@ -760,6 +760,8 @@ struct CaptureSink {
     last_packet_ms: i64,
     any_packet: bool,
     silent: bool,
+    /// Packets came since the engine was last told that no more are coming.
+    unfinished: bool,
     last_look: Instant,
     /// Counters published last, and at the start of the current drop period.
     published: (u32, u32),
@@ -771,7 +773,7 @@ impl CaptureSink {
         let now = Instant::now();
         CaptureSink {
             state, interface, generation, arena: Vec::with_capacity(4 << 20), batch: Vec::with_capacity(1024),
-            last_flush: now, started: false, last_packet: now, last_packet_ms: 0, any_packet: false, silent: false, last_look: now,
+            last_flush: now, started: false, last_packet: now, last_packet_ms: 0, any_packet: false, silent: false, unfinished: false, last_look: now,
             published: (0, 0), period: (now, 0, 0),
         }
     }
@@ -789,6 +791,7 @@ impl CaptureSink {
         self.last_packet = Instant::now();
         self.last_packet_ms = now_ms();
         self.any_packet = true;
+        self.unfinished = true;
         if self.silent {
             self.silent = false;
             self.status(|s| s["silent"] = false.into());
@@ -847,6 +850,10 @@ impl crate::live::Sink for CaptureSink {
     fn idle(&mut self) {
         self.flush();
         let quiet = self.last_packet.elapsed();
+        if self.unfinished && quiet >= LINK_DOWN_AFTER {
+            self.unfinished = false;
+            self.state.engine.lock().finish_streams();
+        }
         if self.silent || quiet < LINK_DOWN_AFTER || self.last_look.elapsed() < Duration::from_secs(1) {
             return;
         }

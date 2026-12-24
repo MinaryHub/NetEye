@@ -51,6 +51,18 @@ pub struct Frame<'a> {
     pub payload: &'a [u8],
 }
 
+impl Frame<'_> {
+    /// Who talks to whom, without the content: to keep beyond the life of the packet.
+    pub fn envelope(&self) -> Frame<'static> {
+        Frame {
+            ts_ms: self.ts_ms, size: 0, src_mac: self.src_mac, dst_mac: self.dst_mac, ethertype: self.ethertype,
+            vlan: self.vlan, src_ip: self.src_ip, dst_ip: self.dst_ip, transport: self.transport,
+            src_port: self.src_port, dst_port: self.dst_port, tcp_flags: 0, tcp_seq: self.tcp_seq, truncated: true,
+            ttl: self.ttl, tcp_window: 0, tcp_options: &[], payload: &[],
+        }
+    }
+}
+
 #[inline]
 pub fn be16(d: &[u8], o: usize) -> Option<u16> {
     Some(u16::from_be_bytes([*d.get(o)?, *d.get(o + 1)?]))

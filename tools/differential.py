@@ -26,10 +26,12 @@ from backend.engine import Engine  # noqa: E402
 from backend.vulns import VulnDB  # noqa: E402
 
 ASSET_FIELDS = ["device_type", "vendor", "model", "firmware", "serial", "name", "product_code", "device_class",
-                "description", "macs", "vlans", "roles", "protocols", "evidence", "packets", "bytes",
+                "description", "macs", "vlans", "roles", "protocols", "packets", "bytes",
                 "first_seen", "last_seen", "risk", "risk_level", "label", "ip"]
 LINK_FIELDS = ["packets", "bytes", "first_seen", "last_seen", "operations", "categories"]
-ALERT_FIELDS = ["severity", "title", "protocol", "operation", "category", "category_label", "src", "dst", "count",
+# The reference engine words its texts in Korean, the sensor in English: titles, category labels and
+# evidence are compared by what they are about (alert key below) and how many there are.
+ALERT_FIELDS = ["severity", "protocol", "operation", "category", "src", "dst", "count",
                 "first_seen", "last_seen", "status", "source", "baseline"]
 STAT_FIELDS = ["frames", "dissected", "asset_count", "ot_asset_count", "link_count", "alert_open", "alert_critical",
                "vulnerable_assets", "kev_assets"]
@@ -51,12 +53,19 @@ def normalize(snap: dict) -> dict:
     for a in snap["assets"]:
         item = {k: a[k] for k in ASSET_FIELDS}
         item["confidence"] = round(a["confidence"], 3)
+        item["evidence"] = len(a["evidence"])
         item["vulns"] = sorted((v["id"], v["level"], v["score"], v["kev"]) for v in a["vulns"])
         assets[a["id"]] = item
+    alerts = {}
+    for a in sorted(snap["alerts"], key=lambda a: a["id"]):
+        key = "|".join(str(a[k]) for k in ("severity", "protocol", "operation", "src", "dst"))
+        while key in alerts:
+            key += "+"
+        alerts[key] = {k: a[k] for k in ALERT_FIELDS}
     return {
         "assets": assets,
         "links": {f"{l['source']}|{l['target']}|{l['protocol']}": {k: l[k] for k in LINK_FIELDS} for l in snap["links"]},
-        "alerts": {a["key"]: {k: a[k] for k in ALERT_FIELDS} for a in snap["alerts"]},
+        "alerts": alerts,
         "stats": {k: snap["stats"][k] for k in STAT_FIELDS},
         "baseline": snap["baseline"]["counts"],
     }

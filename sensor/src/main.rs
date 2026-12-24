@@ -200,6 +200,7 @@ pub fn import_file(engine: &Mutex<Engine>, path: &Path, mut progress: impl FnMut
             progress(count);
         }
     });
+    guard.finish_streams();
     progress(count);
     stats
 }
