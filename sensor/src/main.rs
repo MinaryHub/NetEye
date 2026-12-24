@@ -17,6 +17,7 @@ mod discover;
 mod dissect;
 mod engine;
 mod guard;
+mod history;
 mod intel;
 mod live;
 mod netwatch;

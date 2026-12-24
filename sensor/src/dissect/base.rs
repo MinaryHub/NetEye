@@ -14,6 +14,11 @@ pub const PROGRAM: &str = "program";
 pub const CONTROL: &str = "control";
 pub const FIRMWARE: &str = "firmware";
 
+/// Requests of these categories change what a device does or how it is set up.
+pub fn changes_device(category: &str) -> bool {
+    matches!(category, WRITE | COMMAND | CONFIG | PROGRAM | CONTROL | FIRMWARE)
+}
+
 pub fn category_label(category: &str) -> &'static str {
     match category {
         READ => "Read",

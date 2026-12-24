@@ -224,6 +224,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route_service("/favicon.ico", ServeFile::new(frontend.join("icon-192.png")))
         .nest_service("/assets", ServeDir::new(frontend))
         .route("/api/snapshot", get(snapshot))
+        .route("/api/history", get(history))
+        .route("/api/points", get(points))
         .route("/api/alerts", get(alerts))
         .route("/api/alerts/ack-all", post(acknowledge_all))
         .route("/api/alerts/{id}/ack", post(acknowledge))
@@ -488,6 +490,38 @@ async fn snapshot(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Respons
 }
 
 #[derive(Deserialize)]
+struct HistoryQuery {
+    /// The last so many milliseconds by the sensor's clock, or from a time on (to another).
+    last: Option<i64>,
+    from: Option<i64>,
+    to: Option<i64>,
+}
+
+/// Chart columns: enough for a wide screen with a few pixels each.
+const HISTORY_COLUMNS: i64 = 180;
+
+async fn history(State(s): State<Arc<AppState>>, Query(q): Query<HistoryQuery>) -> Json<Value> {
+    let now = now_ms();
+    let (from, to) = match (q.from, q.to) {
+        (Some(from), to) => (from, to.unwrap_or(now)),
+        _ => (now.saturating_sub(q.last.unwrap_or(3_600_000).max(60_000)), now),
+    };
+    Json(s.engine.lock().history.view(from, to, HISTORY_COLUMNS, now))
+}
+
+#[derive(Deserialize)]
+struct PointsQuery {
+    asset: String,
+}
+
+async fn points(State(s): State<Arc<AppState>>, Query(q): Query<PointsQuery>) -> Response {
+    let Some(key) = crate::engine::AssetKey::parse(&q.asset) else {
+        return error(StatusCode::BAD_REQUEST, "unknown asset address");
+    };
+    Json(s.engine.lock().trends_json(key)).into_response()
+}
+
+#[derive(Deserialize)]
 struct StatusQuery {
     status: Option<String>,
 }
@@ -688,7 +722,7 @@ async fn upload_pcap(State(s): State<Arc<AppState>>, headers: HeaderMap, body: B
             let mut st = state.import.lock();
             match result {
                 Ok(stats) => st["last_result"] = json!({"file": name, "frames": stats.frames, "skipped": stats.skipped,
-                                                         "incomplete": stats.incomplete}),
+                                                         "incomplete": stats.incomplete, "finished": now_ms()}),
                 Err(e) => st["error"] = format!("{name}: {e}").into(),
             }
             st["running"] = false.into();
@@ -763,6 +797,8 @@ struct CaptureSink {
     /// Packets came since the engine was last told that no more are coming.
     unfinished: bool,
     last_look: Instant,
+    link_down: bool,
+    last_touch: Instant,
     /// Counters published last, and at the start of the current drop period.
     published: (u32, u32),
     period: (Instant, u32, u32),
@@ -774,6 +810,7 @@ impl CaptureSink {
         CaptureSink {
             state, interface, generation, arena: Vec::with_capacity(4 << 20), batch: Vec::with_capacity(1024),
             last_flush: now, started: false, last_packet: now, last_packet_ms: 0, any_packet: false, silent: false, unfinished: false, last_look: now,
+            link_down: false, last_touch: now,
             published: (0, 0), period: (now, 0, 0),
         }
     }
@@ -854,13 +891,18 @@ impl crate::live::Sink for CaptureSink {
             self.unfinished = false;
             self.state.engine.lock().finish_streams();
         }
+        // A quiet network is an observation too; an interface without a link observes nothing.
+        if !(self.silent && self.link_down) && self.last_touch.elapsed() >= Duration::from_secs(2) {
+            self.last_touch = Instant::now();
+            self.state.engine.lock().history.touch(now_ms());
+        }
         if self.silent || quiet < LINK_DOWN_AFTER || self.last_look.elapsed() < Duration::from_secs(1) {
             return;
         }
         self.last_look = Instant::now();
         let link_down = crate::live::link_down(&self.interface);
         if link_down || quiet >= SILENT_AFTER {
-            self.silent = true;
+            (self.silent, self.link_down) = (true, link_down);
             self.status(|s| {
                 s["silent"] = true.into();
                 s["link_down"] = link_down.into();

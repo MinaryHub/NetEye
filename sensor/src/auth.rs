@@ -355,7 +355,7 @@ pub fn required_access(method: &Method, path: &str) -> Access {
         "/" if get => Access::Page,
         "/api/session" if get => Access::Session,
         "/api/logout" | "/api/password" if post => Access::Session,
-        "/api/snapshot" | "/api/alerts" | "/api/baseline" | "/api/vulns" | "/api/vulndb" | "/api/version" | "/api/discover" | "/ws" if get =>
+        "/api/snapshot" | "/api/history" | "/api/points" | "/api/alerts" | "/api/baseline" | "/api/vulns" | "/api/vulndb" | "/api/version" | "/api/discover" | "/ws" if get =>
             Access::Role(Role::Viewer),
         "/api/pcap" | "/api/discover" | "/api/alerts/ack-all" if post => Access::Role(Role::Operator),
         p if post && p.starts_with("/api/alerts/") && (p.ends_with("/ack") || p.ends_with("/learn")) =>
@@ -483,6 +483,8 @@ mod tests {
         assert_eq!(required_access(&Method::POST, "/api/login"), Access::Public);
         assert_eq!(required_access(&Method::GET, "/"), Access::Page);
         assert_eq!(required_access(&Method::GET, "/ws"), Access::Role(Role::Viewer));
+        assert_eq!(required_access(&Method::GET, "/api/history"), Access::Role(Role::Viewer));
+        assert_eq!(required_access(&Method::GET, "/api/points"), Access::Role(Role::Viewer));
         assert_eq!(required_access(&Method::POST, "/api/alerts/7/ack"), Access::Role(Role::Operator));
         assert_eq!(required_access(&Method::POST, "/api/alerts/ack-all"), Access::Role(Role::Operator));
         assert_eq!(required_access(&Method::GET, "/api/alerts/ack-all"), Access::Role(Role::Admin));

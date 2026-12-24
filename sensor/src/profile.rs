@@ -190,6 +190,9 @@ pub struct PointProfile {
     /// Changed since the last flush (engine bookkeeping).
     #[serde(skip)]
     pub dirty: bool,
+    /// Recent course of the value, for the dashboard (kept for a limited number of points).
+    #[serde(skip)]
+    pub trend: Option<Box<crate::history::Trend>>,
 }
 
 impl PointProfile {

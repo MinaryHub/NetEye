@@ -2166,3 +2166,177 @@ fn a_missing_capture_interface_is_reported_and_tried_again() {
     state.set_capture(None);
     assert!(state.sensor.lock()["error"].is_null());
 }
+
+// ------------------------------------------------------------ activity over time
+use crate::engine::AssetKey;
+use crate::history::{History, Trend};
+
+/// Columns of a history view: (start, the numbers after it).
+fn columns(view: &Value) -> Vec<(i64, Vec<u64>)> {
+    view["rows"].as_array().unwrap().iter().map(|r| {
+        let r = r.as_array().unwrap();
+        (r[0].as_i64().unwrap(), r[1..].iter().map(|v| v.as_u64().unwrap()).collect())
+    }).collect()
+}
+
+const MINUTE: i64 = 60_000;
+const HOUR: i64 = 3_600_000;
+/// A full hour, so columns start where the tests say.
+const T_HOUR: i64 = T0 - T0 % HOUR;
+
+#[test]
+fn history_counts_traffic_commands_and_alerts_by_packet_time() {
+    let mut e = Engine::new();
+    // A write per second for three seconds, then a PLC stop two minutes later.
+    feed(&mut e, &[setpoint(1200), setpoint(1210), setpoint(1220)], T_HOUR);
+    let stop = tcp("10.0.6.20", "10.0.6.10", 50001, 502, &mbap_tid(1, 1, &[8, 0, 4, 0, 0]));
+    feed(&mut e, std::slice::from_ref(&stop), T_HOUR + 2 * MINUTE);
+    let view = e.history.view(T_HOUR, T_HOUR + HOUR, 60, T_HOUR + HOUR);
+    assert_eq!(view["step"], 60_000);
+    let rows = columns(&view);
+    assert_eq!(rows.len(), 2, "minutes without observations have no row");
+    let bytes = |f: &[u8]| f.len() as u64;
+    assert_eq!(rows[0].0, T_HOUR);
+    assert_eq!(&rows[0].1[..3], &[3, 3 * bytes(&setpoint(1200)), 3]);
+    assert_eq!((rows[1].0, &rows[1].1[..3]), (T_HOUR + 2 * MINUTE, &[1, bytes(&stop), 1][..]));
+    assert!(rows[1].1[3..7].iter().sum::<u64>() >= 1, "{rows:?}");
+    let sent = |s: &Value| s["links"].as_array().unwrap().iter().map(|l| l["commands"].as_u64().unwrap()).sum::<u64>();
+    assert_eq!(sent(&snap(&mut e)), 4);
+    // Totals agree with the alert list.
+    let detections: u64 = snap(&mut e)["alerts"].as_array().unwrap().iter().map(|a| a["count"].as_u64().unwrap()).sum();
+    assert_eq!(rows.iter().map(|r| r.1[3..7].iter().sum::<u64>()).sum::<u64>(), detections);
+}
+
+#[test]
+fn history_reads_are_no_commands_and_probes_no_traffic() {
+    let mut e = Engine::new();
+    let [request, response] = poll(1, 200, 300);
+    feed(&mut e, &[request, response.clone()], T_HOUR);
+    e.process_probe(&response, T_HOUR + 5_000);
+    let rows = columns(&e.history.view(T_HOUR, T_HOUR + MINUTE, 60, T_HOUR));
+    assert_eq!((rows.len(), rows[0].1[0], rows[0].1[2]), (1, 2, 0));
+}
+
+#[test]
+fn history_keeps_quiet_apart_from_unobserved() {
+    let mut h = History::default();
+    h.touch(T_HOUR);
+    h.frame(T_HOUR + 30_000, 100);
+    let view = h.view(T_HOUR, T_HOUR + MINUTE, 60, T_HOUR);
+    let rows = columns(&view);
+    assert_eq!(rows.iter().map(|(at, r)| (at - T_HOUR, r[0])).collect::<Vec<_>>(), [(0, 0), (30_000, 1)]);
+    // Observed time: a whole bucket, then the second that the last one has lasted at least.
+    assert_eq!((rows[0].1[7], rows[1].1[7]), (10_000, 1_000));
+}
+
+#[test]
+fn history_gets_coarser_with_age_and_stays_bounded() {
+    let mut h = History::default();
+    // Six days, one frame a minute. The test limits are 60 / 120 / 240 buckets.
+    let minutes = 6 * 24 * 60;
+    for m in 0..minutes {
+        h.frame(T_HOUR + m * MINUTE, 100);
+    }
+    let end = T_HOUR + minutes * MINUTE;
+    let count = |v: &Value| columns(v).iter().map(|r| r.1[0]).sum::<u64>();
+    let recent = h.view(end - 30 * MINUTE, end, 200, end);
+    assert_eq!((recent["step"].as_i64(), count(&recent)), (Some(10_000), 30));
+    let day = h.view(end - 24 * HOUR, end, 200, end);
+    assert_eq!((day["step"].as_i64(), count(&day)), (Some(HOUR), 24 * 60), "older than the minutes kept");
+    let all = h.view(T_HOUR, end, 200, end);
+    assert_eq!(count(&all), minutes as u64);
+    assert_eq!(h.sizes(), [60, 120, 144]);
+    assert!(columns(&h.view(0, i64::MAX, 100, end)).len() <= 101);
+}
+
+#[test]
+fn history_lists_each_recorded_period_with_its_ends() {
+    let mut h = History::default();
+    for s in 0..90 {
+        h.frame(T_HOUR + s * 1000, 60);
+    }
+    let later = T_HOUR + 5 * 24 * HOUR + 7 * MINUTE;
+    h.frame(later, 60);
+    let view = h.view(T_HOUR, T_HOUR + 1, 60, later);
+    assert_eq!(view["periods"], json!([[later, later + 10_000], [T_HOUR, T_HOUR + 90_000]]));
+}
+
+#[test]
+fn history_survives_restart_failed_flush_and_damaged_timestamps() {
+    let mut e = Engine::new();
+    feed(&mut e, &[setpoint(1200), setpoint(1210)], T_HOUR);
+    let lost = e.take_changes(); // never reaches the database
+    e.requeue_all(&lost);
+    feed(&mut e, &[setpoint(1220)], T_HOUR + 3000); // the same bucket goes on
+    let mut store = Store::open_in_memory().unwrap();
+    store.save(&e.take_changes()).unwrap();
+    feed(&mut e, &[setpoint(1230)], T_HOUR + 4000);
+    store.save(&e.take_changes()).unwrap();
+    let mut restored = Engine::new();
+    store.load_into(&mut restored).unwrap();
+    assert_eq!(snap(&mut restored)["links"][0]["commands"], 4);
+    let range = (T_HOUR, T_HOUR + 5 * MINUTE);
+    let now = columns(&e.history.view(range.0, range.1, 60, range.1));
+    let after = columns(&restored.history.view(range.0, range.1, 60, range.1));
+    assert_eq!((now[0].1[0], &now[0].1[..7]), (4, &after[0].1[..7]));
+
+    // Buckets dropped from memory also leave the database.
+    for m in 0..70 {
+        restored.history.frame(T_HOUR + m * MINUTE, 60);
+    }
+    store.save(&restored.take_changes()).unwrap();
+    let mut again = Engine::new();
+    store.load_into(&mut again).unwrap();
+    assert_eq!(again.history.sizes(), restored.history.sizes());
+    assert_eq!(again.history.sizes()[0], 60);
+
+    for t in [i64::MIN, -1, i64::MAX] {
+        e.history.frame(t, 60);
+        e.history.view(t, t, 60, t);
+    }
+}
+
+#[test]
+fn trend_keeps_extremes_while_it_gets_coarser() {
+    let mut t = Trend::default();
+    for s in 0..3600 {
+        t.add(T_HOUR + s * 1000, if s == 1234 { 99.0 } else { 20.0 });
+    }
+    t.add(T_HOUR, 5.0); // older than the end: another capture
+    t.add(T_HOUR + 3_600_000, f64::NAN);
+    let bins = t.bins();
+    assert!(bins.len() <= 120 && bins.len() > 40, "{}", bins.len());
+    assert_eq!(bins.iter().map(|b| b.max).fold(0.0, f64::max), 99.0);
+    assert!(bins.iter().all(|b| b.min == 20.0 && b.last == 20.0));
+    assert!(bins.windows(2).all(|w| w[0].start < w[1].start));
+}
+
+#[test]
+fn process_value_courses_are_listed_per_asset_within_a_limit() {
+    let mut e = Engine::new();
+    for i in 0..5u16 {
+        feed(&mut e, &poll(i, 200 + i, 300), T_HOUR + i as i64 * 2000);
+    }
+    let server = AssetKey::parse("10.0.7.10").unwrap();
+    let trends = e.trends_json(server);
+    let list = trends.as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!((&list[0]["kind"], list[0]["bins"].as_array().unwrap().len()), (&json!("read"), 5));
+    assert_eq!(list[0]["bins"][4].as_array().unwrap()[3], 204.0);
+    let assets = by_label(&snap(&mut e));
+    let points = assets["10.0.7.10"]["points"].as_array().unwrap();
+    assert!(points.iter().zip(list).all(|(p, t)| ["protocol", "point", "kind"].iter().all(|k| p[*k] == t[*k])));
+    assert!(e.trends_json(AssetKey::parse("10.0.7.99").unwrap()).as_array().unwrap().is_empty());
+
+    // Writes to 80 registers: only so many courses are kept, and a reset frees them.
+    let sweep = |e: &mut Engine| for r in 0..80u16 {
+        let pdu = [vec![6], (1000 + r).to_be_bytes().to_vec(), vec![0, 1]].concat();
+        feed(e, &[tcp("10.0.7.20", "10.0.7.10", 50000, 502, &mbap_tid(r, 1, &pdu))], T_HOUR + 20_000 + r as i64);
+    };
+    sweep(&mut e);
+    assert_eq!(e.trends_json(server).as_array().unwrap().len(), 50);
+    e.set_mode(Mode::Learning, None, true);
+    assert!(e.trends_json(server).as_array().unwrap().is_empty());
+    sweep(&mut e);
+    assert_eq!(e.trends_json(server).as_array().unwrap().len(), 50);
+}

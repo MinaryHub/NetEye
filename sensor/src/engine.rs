@@ -7,11 +7,12 @@
 use crate::baseline::{self, Baseline, Item, Mode};
 use crate::profile::{Anomaly, LinkProfile, PointAnomaly, PointProfile};
 use crate::decode::{self, Frame, Transport};
+use crate::history::History;
 use crate::intel;
 use crate::netwatch::{self, NetWatch};
 use crate::osfp;
 use crate::stream::{Defragmenter, Reassembler, Remains, Segment};
-use crate::dissect::{self, base::{category_label, Finding, PointId, PointValue, ReadItem, CONTROL, DISCOVERY, PROGRAM}};
+use crate::dissect::{self, base::{category_label, changes_device, Finding, PointId, PointValue, ReadItem, CONTROL, DISCOVERY, PROGRAM}};
 use crate::vulns::{risk_level, VulnDb, VulnMatch, CONFIRMED, LIKELY, POSSIBLE};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -178,6 +179,8 @@ const EXTERNAL_THREAT_PEERS: u32 = 200;
 
 /// Process points tracked across all devices (learned values, last value, states).
 pub const MAX_POINTS: usize = 100_000;
+/// Points whose recent course is kept for the dashboard (under 5 KB each).
+const MAX_TRENDS: usize = if cfg!(test) { 50 } else { 5_000 };
 /// Read requests waiting for their response.
 const MAX_PENDING_READS: usize = 4096;
 /// Individual "unlearned address" alerts per client/server and window before they are summarised.
@@ -231,6 +234,8 @@ pub struct Link {
     /// live traffic view.
     pub packets_back: u64,
     pub bytes: u64,
+    /// Requests that change the server: writes, control, configuration, program and firmware.
+    pub commands: u64,
     pub first_seen: i64,
     pub last_seen: i64,
     pub operations: Vec<(Sym, u64)>,
@@ -354,6 +359,7 @@ pub struct Changes {
     pub baseline_meta: Option<String>,
     pub points: Vec<(String, String)>,
     pub points_reset: bool,
+    pub history: crate::history::HistoryChanges,
 }
 
 impl Changes {
@@ -361,6 +367,7 @@ impl Changes {
         self.assets.is_empty() && self.links.is_empty() && self.alerts.is_empty() && self.deleted_assets.is_empty()
             && self.deleted_links.is_empty() && self.baseline_items.is_empty() && !self.baseline_rewrite
             && self.baseline_meta.is_none() && self.points.is_empty() && !self.points_reset
+            && self.history.rows.is_empty() && self.history.floors.is_empty()
     }
 }
 
@@ -432,6 +439,10 @@ pub struct Engine {
     /// Structured point id -> interned name, so polling responses never re-format names.
     point_syms: FxHashMap<PointId, Sym>,
     points_reset: bool,
+    /// Points whose recent course is kept.
+    trends: usize,
+    /// Activity over time.
+    pub history: History,
     /// Read requests waiting for their response: (client, server, protocol, transaction) -> items.
     pending_reads: FxHashMap<PendingKey, (i64, Vec<ReadItem>)>,
     read_scratch: Finding,
@@ -498,6 +509,8 @@ impl Engine {
             dirty_points: Default::default(),
             point_syms: Default::default(),
             points_reset: false,
+            trends: 0,
+            history: History::default(),
             pending_reads: Default::default(),
             read_scratch: Finding::new(""),
         }
@@ -605,6 +618,9 @@ impl Engine {
     pub fn apply(&mut self, frame: &Frame, findings: &mut [Finding]) {
         self.refresh_learning();
         self.stats.frames += 1;
+        if !self.own_probe {
+            self.history.frame(frame.ts_ms, frame.size);
+        }
         if !findings.is_empty() {
             self.stats.dissected += 1;
         }
@@ -687,6 +703,13 @@ impl Engine {
             let key = PointKey { server, proto, point, measured: v.measured };
             let profile = self.points.entry(key).or_default();
             let anomaly = profile.observe_kind(v.value, v.discrete, learning, now, v.measured);
+            if profile.trend.is_none() && self.trends < MAX_TRENDS {
+                self.trends += 1;
+                profile.trend = Some(Box::default());
+            }
+            if let Some(trend) = &mut profile.trend {
+                trend.add(now, v.value);
+            }
             if !profile.dirty {
                 profile.dirty = true;
                 self.dirty_points.push(key);
@@ -1824,6 +1847,10 @@ impl Engine {
         if src == dst {
             return;
         }
+        let command = check_op && changes_device(category);
+        if command {
+            self.history.command(now);
+        }
         let key = LinkKey { client: src, server: dst, proto };
         if self.links.len() >= MAX_LINKS && !self.links.contains_key(&key) {
             self.table_full("Link limit reached (new conversations are not recorded)", MAX_LINKS, now);
@@ -1834,7 +1861,7 @@ impl Engine {
             _ => None,
         };
         let link = self.links.entry(key).or_insert_with(|| Link {
-            key, packets: 0, packets_back: 0, bytes: 0, first_seen: now, last_seen: now,
+            key, packets: 0, packets_back: 0, bytes: 0, commands: 0, first_seen: now, last_seen: now,
             operations: Vec::new(), categories: Vec::new(), profile: LinkProfile::default(), dirty: false,
         });
         // Size 0: an incomplete message looked at once more; its packets are already counted.
@@ -1842,6 +1869,7 @@ impl Engine {
         link.packets += !counted as u64;
         link.packets_back += (back && !counted) as u64;
         link.bytes += size as u64;
+        link.commands += command as u64;
         link.last_seen = link.last_seen.max(now);
         if let Some(op) = op {
             match link.operations.iter_mut().find(|(o, _)| *o == op) {
@@ -1940,6 +1968,7 @@ impl Engine {
                 list.push(entry);
             }
         }
+        self.history.alert(now, severity);
         alert.last_seen = alert.last_seen.max(now);
         let mut reopened = false;
         if alert.acknowledged && alert.last_seen == now {
@@ -2092,6 +2121,7 @@ impl Engine {
         if reset {
             self.baseline.clear();
             self.points.clear();
+            self.trends = 0;
             self.dirty_points.clear();
             self.points_reset = true;
             for link in self.links.values_mut() {
@@ -2278,7 +2308,7 @@ impl Engine {
     fn link_view<'a>(&'a self, l: &'a Link) -> LinkView<'a> {
         LinkView {
             source: l.key.client.to_string(), target: l.key.server.to_string(),
-            protocol: self.syms.get(l.key.proto), packets: l.packets, packets_back: l.packets_back, bytes: l.bytes,
+            protocol: self.syms.get(l.key.proto), packets: l.packets, packets_back: l.packets_back, bytes: l.bytes, commands: l.commands,
             first_seen: iso(l.first_seen), last_seen: iso(l.last_seen),
             operations: l.operations.iter().map(|(o, n)| (self.syms.get(*o), *n)).collect(),
             categories: l.categories.iter().map(|(c, n)| (*c, *n)).collect(),
@@ -2340,7 +2370,7 @@ impl Engine {
         let mut link_views: Vec<LinkView> = self.links.values().map(|l| LinkView {
             source: key_strs.get(&l.key.client).cloned().unwrap_or_else(|| l.key.client.to_string()),
             target: key_strs.get(&l.key.server).cloned().unwrap_or_else(|| l.key.server.to_string()),
-            protocol: self.syms.get(l.key.proto), packets: l.packets, packets_back: l.packets_back, bytes: l.bytes,
+            protocol: self.syms.get(l.key.proto), packets: l.packets, packets_back: l.packets_back, bytes: l.bytes, commands: l.commands,
             first_seen: iso(l.first_seen), last_seen: iso(l.last_seen),
             operations: l.operations.iter().map(|(o, n)| (self.syms.get(*o), *n)).collect(),
             categories: l.categories.iter().map(|(c, n)| (*c, *n)).collect(),
@@ -2391,6 +2421,19 @@ impl Engine {
         serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".into())
     }
 
+    /// Recent course of one asset's process values, in the order of the snapshot's `points`.
+    pub fn trends_json(&self, server: AssetKey) -> Value {
+        let mut found: Vec<(&str, &str, &str, &PointProfile)> = self.points.iter().filter(|(k, _)| k.server == server)
+            .map(|(k, p)| (self.syms.get(k.proto), self.syms.get(k.point), if k.measured { "read" } else { "write" }, p))
+            .collect();
+        found.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+        found.into_iter().take(200).filter_map(|(protocol, point, kind, p)| {
+            let mut view = p.trend.as_ref()?.view();
+            (view["protocol"], view["point"], view["kind"]) = (protocol.into(), point.into(), kind.into());
+            Some(view)
+        }).collect()
+    }
+
     // ----------------------------------------------------------- persistence
     /// Drain dirty records into serialized rows for the store.
     pub fn take_changes(&mut self) -> Changes {
@@ -2434,6 +2477,7 @@ impl Engine {
         let items = if changes.baseline_rewrite { self.baseline.items() } else { std::mem::take(&mut self.baseline.pending) };
         self.baseline.pending.clear();
         changes.baseline_items = items.iter().map(|i| (i.kind().to_string(), self.item_key(i))).collect();
+        changes.history = self.history.take_changes();
         changes.points_reset = std::mem::take(&mut self.points_reset);
         let dirty: Vec<PointKey> = if changes.points_reset { self.points.keys().copied().collect() }
                                    else { std::mem::take(&mut self.dirty_points) };
@@ -2480,6 +2524,7 @@ impl Engine {
         self.points_reset = true;
         self.baseline.rewrite = true;
         self.baseline.meta_dirty = true;
+        self.history.requeue();
     }
 
     /// The sensor's own condition (capture lost, database down), reported like any other alert.
@@ -2601,7 +2646,7 @@ impl Engine {
                 .map(|c| c.iter().map(|(k, v)| (static_str(k, &CATEGORIES), v.as_u64().unwrap_or(0)))
                     .filter(|(k, _)| !k.is_empty()).collect()).unwrap_or_default();
             self.links.insert(key, Link {
-                key, packets: n(&doc, "packets"), packets_back: 0, bytes: n(&doc, "bytes"),
+                key, packets: n(&doc, "packets"), packets_back: 0, bytes: n(&doc, "bytes"), commands: n(&doc, "commands"),
                 first_seen: parse_iso(&s(&doc, "first_seen")).unwrap_or(0),
                 last_seen: parse_iso(&s(&doc, "last_seen")).unwrap_or(0),
                 operations, categories, dirty: false,
@@ -3022,6 +3067,7 @@ struct LinkView<'a> {
     packets: u64,
     packets_back: u64,
     bytes: u64,
+    commands: u64,
     first_seen: String,
     last_seen: String,
     #[serde(serialize_with = "ordered_map")]

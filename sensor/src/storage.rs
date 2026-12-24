@@ -28,6 +28,8 @@ const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS baseline (kind TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (kind, key))",
     "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS points (key TEXT PRIMARY KEY, data TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS history (width INTEGER NOT NULL, start INTEGER NOT NULL, data TEXT NOT NULL, \
+     PRIMARY KEY (width, start))",
     "CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, role TEXT NOT NULL, password_hash TEXT NOT NULL, \
      must_change INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, username TEXT NOT NULL, \
@@ -413,6 +415,8 @@ impl Store {
             .collect();
         engine.restore(assets, links, alerts, meta, items);
         engine.restore_points(self.docs("SELECT data FROM points")?);
+        engine.history.restore(self.query("SELECT width, start, data FROM history", json!([]))?.into_iter()
+            .filter_map(|r| Some((r.first()?.as_i64()?, r.get(1)?.as_i64()?, r.get(2)?.as_str()?.to_string()))));
         Ok(())
     }
 
@@ -455,6 +459,14 @@ impl Store {
         for (key, data) in &changes.points {
             statements.push(st("INSERT INTO points(key, data) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET data = excluded.data",
                                json!([key, data])));
+        }
+        for (width, start, data) in &changes.history.rows {
+            statements.push(st("INSERT INTO history(width, start, data) VALUES(?, ?, ?) \
+                                ON CONFLICT(width, start) DO UPDATE SET data = excluded.data",
+                               json!([width, start, data])));
+        }
+        for (width, start) in &changes.history.floors {
+            statements.push(st("DELETE FROM history WHERE width = ? AND start < ?", json!([width, start])));
         }
         if let Some(meta) = &changes.baseline_meta {
             statements.push(st("INSERT INTO meta(k, v) VALUES('baseline', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
