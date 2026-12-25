@@ -1,7 +1,18 @@
 name: Build & Release Installers
 
+# Two ways to publish a release:
+# - Actions > this workflow > Run workflow on main, and enter the version of sensor/Cargo.toml. The tag
+#   is created together with the release, once every installer has been built.
+# - Push a tag named v<version>.
+# Run without a version, it only builds the installers.
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish, e.g. v0.1.7 (leave empty to only build)"
+        type: string
+        required: false
+        default: ""
   push:
     tags:
       - "v*"
@@ -9,9 +20,49 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  check:
+    name: Check version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Decide what to publish
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ inputs.version }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          current="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' sensor/Cargo.toml | head -n 1)"
+          requested="$(printf '%s' "${REQUESTED}" | tr -d '[:space:]')"
+          if [ -z "${requested}" ]; then
+            case "${GITHUB_REF}" in
+              refs/tags/v*) requested="${GITHUB_REF_NAME}" ;;
+              *) echo "No version given: the installers are built, nothing is published." >> "${GITHUB_STEP_SUMMARY}"; exit 0 ;;
+            esac
+          elif [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            fail "Releases are published from main, not from ${GITHUB_REF_NAME}."
+          fi
+          tag="v${requested#[vV]}"
+          [ "${tag}" = "v${current}" ] || fail "${tag} was requested, but sensor/Cargo.toml has version ${current}."
+          grep -q "^## \[${current}\]" CHANGELOG.md || fail "CHANGELOG.md has no section for ${current}."
+          tagged="$(git ls-remote origin "refs/tags/${tag}" "refs/tags/${tag}^{}" | tail -n 1 | cut -f 1)"
+          [ -z "${tagged}" ] || [ "${tagged}" = "${GITHUB_SHA}" ] || fail "${tag} already exists on another commit (${tagged})."
+          if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            fail "${tag} is already released."
+          fi
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          echo "Publishing ${tag} from ${GITHUB_SHA} once all installers are built." >> "${GITHUB_STEP_SUMMARY}"
+
   offline-data:
     name: Build Offline Intel DBs
+    needs: check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -176,8 +227,8 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows, macos, android]
+    if: needs.check.outputs.tag != ''
+    needs: [check, linux, windows, macos, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -193,8 +244,10 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" release-files/* \
+          gh release create "${TAG}" release-files/* \
             --repo "${GITHUB_REPOSITORY}" \
-            --title "NetEye ${GITHUB_REF_NAME}" \
+            --target "${GITHUB_SHA}" \
+            --title "NetEye ${TAG}" \
             --generate-notes
