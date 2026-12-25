@@ -1,18 +1,19 @@
 name: Build & Release Installers
 
 # Two ways to publish a release:
-# - Actions > this workflow > Run workflow on main, and enter the version of sensor/Cargo.toml. The tag
-#   is created together with the release, once every installer has been built.
+# - Actions > this workflow > Run workflow on main. It publishes the version of sensor/Cargo.toml; the
+#   tag is created together with the release, once every installer has been built. With "Publish"
+#   turned off, it only builds the installers.
 # - Push a tag named v<version>.
-# Run without a version, it only builds the installers.
+run-name: ${{ github.event_name == 'push' && format('Release {0}', github.ref_name) || (format('{0}', inputs.publish) == 'false' && 'Build only, no release' || 'Publish release') }}
+
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: "Version to publish, e.g. v0.1.7 (leave empty to only build)"
-        type: string
-        required: false
-        default: ""
+      publish:
+        description: "Publish the version on main as a public release"
+        type: boolean
+        default: true
   push:
     tags:
       - "v*"
@@ -36,21 +37,20 @@ jobs:
         id: version
         env:
           GH_TOKEN: ${{ github.token }}
-          REQUESTED: ${{ inputs.version }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
           fail() { echo "::error::$1"; exit 1; }
           current="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' sensor/Cargo.toml | head -n 1)"
-          requested="$(printf '%s' "${REQUESTED}" | tr -d '[:space:]')"
-          if [ -z "${requested}" ]; then
-            case "${GITHUB_REF}" in
-              refs/tags/v*) requested="${GITHUB_REF_NAME}" ;;
-              *) echo "No version given: the installers are built, nothing is published." >> "${GITHUB_STEP_SUMMARY}"; exit 0 ;;
-            esac
+          [ -n "${current}" ] || fail "sensor/Cargo.toml has no version."
+          tag="v${current}"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            [ "${GITHUB_REF_NAME}" = "${tag}" ] || fail "The tag is ${GITHUB_REF_NAME}, but sensor/Cargo.toml has version ${current}."
+          elif [ "${PUBLISH}" = "false" ]; then
+            echo "::notice::Build only: ${tag} is not published."
+            exit 0
           elif [ "${GITHUB_REF}" != "refs/heads/main" ]; then
-            fail "Releases are published from main, not from ${GITHUB_REF_NAME}."
+            fail "Releases are published from main, not from ${GITHUB_REF_NAME}. Turn off publishing to only build."
           fi
-          tag="v${requested#[vV]}"
-          [ "${tag}" = "v${current}" ] || fail "${tag} was requested, but sensor/Cargo.toml has version ${current}."
           grep -q "^## \[${current}\]" CHANGELOG.md || fail "CHANGELOG.md has no section for ${current}."
           tagged="$(git ls-remote origin "refs/tags/${tag}" "refs/tags/${tag}^{}" | tail -n 1 | cut -f 1)"
           [ -z "${tagged}" ] || [ "${tagged}" = "${GITHUB_SHA}" ] || fail "${tag} already exists on another commit (${tagged})."
@@ -58,7 +58,7 @@ jobs:
             fail "${tag} is already released."
           fi
           echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
-          echo "Publishing ${tag} from ${GITHUB_SHA} once all installers are built." >> "${GITHUB_STEP_SUMMARY}"
+          echo "::notice::${tag} is published from ${GITHUB_SHA} once all installers are built."
 
   offline-data:
     name: Build Offline Intel DBs
