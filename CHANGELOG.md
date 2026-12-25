@@ -2,7 +2,7 @@
 
 All notable changes to NetEye will be documented in this file.
 
-## [0.1.7] - 2026-12-24
+## [0.1.7] - 2026-12-25
 ### Visualization
 - **Activity**: Traffic, commands that change a device, and detections by severity on one time axis, from the last hour to 90 days or for each imported capture. Drag to zoom, click a column to list the alerts of that time, or switch to a table. Times without capture stay empty instead of reading as zero.
 - **Communication Matrix**: Who starts conversations with whom, by packets or by commands only, grouped by subnet, with open alerts marked.
